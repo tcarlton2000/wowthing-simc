@@ -184,6 +184,16 @@ export function App() {
           <span className={`pill ${health?.simcOk ? 'ok' : 'warn'}`} title={health?.simcVersion || health?.simcError}>
             SimC: {health ? (health.simcOk ? 'Ready' : 'Not Installed') : '…'}
           </span>
+          <span
+            className={`pill ${health?.armoryOk ? 'ok' : 'warn'}`}
+            title={
+              health?.armoryOk
+                ? 'Live WoW Armory API connected (preferred talent source)'
+                : 'Set BNET_CLIENT_ID and BNET_CLIENT_SECRET in .env to fetch live talents directly from WoW Armory'
+            }
+          >
+            Armory: {health ? (health.armoryOk ? 'Connected' : 'Optional') : '…'}
+          </span>
         </div>
       </header>
 
@@ -210,6 +220,7 @@ export function App() {
             <RaidbotsExport characterName={selectedChar.name} rawSimc={rawSimc} />
 
             <SimConfigurator
+              characterRole={selectedChar.role}
               mode={upgradeMode}
               settings={simSettings}
               simcAvailable={Boolean(health?.simcOk)}

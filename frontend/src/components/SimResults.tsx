@@ -19,6 +19,9 @@ export function SimResults({
   const [copiedWinner, setCopiedWinner] = useState(false);
 
   const isActive = job && (job.status === 'queued' || job.status === 'running');
+  const swaps = result?.winning?.swaps ?? [];
+  const budgetSteps = result?.winning?.budget?.steps ?? [];
+  const budgetConversions = result?.winning?.budget?.conversions ?? [];
 
   const copyWinningSimc = async () => {
     if (!result?.winning.winningSimc) return;
@@ -79,6 +82,12 @@ export function SimResults({
             <div className="banner info">{result.pruneExplanation}</div>
           )}
 
+          {result.warnings?.map((w, i) => (
+            <div key={i} className="banner warn" role="status">
+              {w}
+            </div>
+          ))}
+
           <div className="stat-strip">
             <div className="stat-box">
               <div className="label">Baseline DPS</div>
@@ -108,7 +117,7 @@ export function SimResults({
           </div>
 
           <h3>Recommended Gear Swaps &amp; Upgrades</h3>
-          {result.winning.swaps.length === 0 ? (
+          {swaps.length === 0 ? (
             <p className="small-muted">Your currently equipped gear is already optimal for this mode!</p>
           ) : (
             <div className="table-wrap">
@@ -122,7 +131,7 @@ export function SimResults({
                   </tr>
                 </thead>
                 <tbody>
-                  {result.winning.swaps.map((sw, idx) => (
+                  {swaps.map((sw, idx) => (
                     <tr key={`${sw.slotName}-${idx}`}>
                       <td>{sw.slotName}</td>
                       <td>
@@ -147,7 +156,7 @@ export function SimResults({
             </div>
           )}
 
-          {result.winning.budget.steps && result.winning.budget.steps.length > 0 && (
+          {budgetSteps.length > 0 && (
             <>
               <h3>Upgrade Shopping List</h3>
               <div className="table-wrap">
@@ -163,7 +172,7 @@ export function SimResults({
                     </tr>
                   </thead>
                   <tbody>
-                    {result.winning.budget.steps.map((st, idx) => (
+                    {budgetSteps.map((st, idx) => (
                       <tr key={`${st.instanceId}-${idx}`}>
                         <td>{st.slotName}</td>
                         <td>{st.itemName}</td>
@@ -185,11 +194,11 @@ export function SimResults({
             </>
           )}
 
-          {result.winning.budget.conversions && result.winning.budget.conversions.length > 0 && (
+          {budgetConversions.length > 0 && (
             <>
               <h3>Crest Up-Conversions Required</h3>
               <ul>
-                {result.winning.budget.conversions.map((c, idx) => (
+                {budgetConversions.map((c, idx) => (
                   <li key={idx}>
                     Convert <strong>{c.fromSpent} {c.fromName}</strong> →{' '}
                     <strong>{c.toReceived} {c.toName}</strong>

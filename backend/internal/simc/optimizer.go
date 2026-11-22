@@ -53,6 +53,35 @@ func VariantKey(u upgrades.UpgradedItem) string {
 	return fmt.Sprintf("%s@%d", u.BaseItem.InstanceID, u.TargetRank)
 }
 
+// isBagItemViable skips obviously obsolete legacy/old-expansion items in bags (e.g. ilvl 50-150
+// artifacts/legendaries/timewalking gear on a level-90 Midnight character) which can never beat
+// current-expansion gear and frequently trigger upstream SimulationCraft crashes.
+func isBagItemViable(it wowthing.GearItem, char wowthing.CharacterProfile, rules upgrades.SeasonRules) bool {
+	if it.ItemID <= 0 {
+		return false
+	}
+	if it.Quality > 0 && it.Quality < 2 {
+		return false
+	}
+	if char.EquippedItemLevel < 200 || it.ItemLevel <= 0 {
+		return true
+	}
+	maxPotential := it.ItemLevel
+	if it.Upgrade != nil {
+		if tr, ok := rules.TrackByID(it.Upgrade.TrackID); ok && len(tr.ItemLevels) > 0 {
+			if top := tr.ItemLevels[len(tr.ItemLevels)-1]; top > maxPotential {
+				maxPotential = top
+			}
+		}
+	}
+	// Allow wider margin for trinkets (80 ilvls) and 60 ilvls for other slots.
+	margin := 60
+	if it.InventoryType == wowthing.InvTrinket {
+		margin = 80
+	}
+	return maxPotential >= char.EquippedItemLevel-margin
+}
+
 // EstimateRawSearchSpace returns an approximate Cartesian size of candidate choices across all slots
 // without enumerating every combination, so the runner can decide whether to run Stage 0 per-slot screening.
 func EstimateRawSearchSpace(char wowthing.CharacterProfile, rules upgrades.SeasonRules, opts OptimizeOptions) int {
@@ -70,7 +99,7 @@ func EstimateRawSearchSpace(char wowthing.CharacterProfile, rules upgrades.Seaso
 		}
 	}
 	for _, it := range char.BagItems {
-		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) {
+		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) {
 			continue
 		}
 		n := len(upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char))
@@ -144,7 +173,7 @@ func BuildSingleSlotScreenCandidates(
 		}
 	}
 	for _, it := range char.BagItems {
-		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) {
+		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) {
 			continue
 		}
 		allItems = append(allItems, it)
@@ -278,7 +307,7 @@ func GenerateLegalLoadoutsWithScores(
 		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] {
 			continue
 		}
-		if !IsArmorEquippable(it, char.ClassID) {
+		if !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) {
 			continue
 		}
 		allItems = append(allItems, it)

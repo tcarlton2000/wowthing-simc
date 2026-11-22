@@ -62,6 +62,7 @@ type OptimizationResult struct {
 	RawSearchSpace    int             `json:"rawSearchSpace"`
 	Pruned            bool            `json:"pruned"`
 	PruneExplanation  string          `json:"pruneExplanation,omitempty"`
+	Warnings          []string        `json:"warnings,omitempty"`
 	DurationMs        int64           `json:"durationMs"`
 }
 
@@ -113,20 +114,33 @@ func (r *Runner) RunOptimization(
 	}
 
 	s := settings.Sanitize()
+	var warnings []string
 
 	// Stage 0 (Smart Sim): when the raw search space is large (> 120 combos), run a fast per-slot
-	// single-item screening pass (~40 iterations, a few seconds) so cross-slot pruning keeps the
-	// genuinely highest-DPS items/upgrades across every slot instead of arbitrary DFS order.
+	// single-item screening pass (chunked <= 48/batch) so cross-slot pruning keeps the genuinely
+	// highest-DPS items/upgrades across every slot instead of arbitrary DFS order.
 	var variantDPS map[string]float64
 	estSpace := EstimateRawSearchSpace(char, rules, opts)
 	if estSpace > 120 {
 		screenCands, candToVariant := BuildSingleSlotScreenCandidates(char, rules, opts)
 		if len(screenCands) > 0 {
 			screenIter := capIter(80, s.Iterations)
-			notify(fmt.Sprintf("stage 0 per-slot screening (%d item/upgrade variants)", len(screenCands)), 10, estSpace)
-			screenRes, err := r.runSimcBatch(ctx, char, s, screenCands, 0, screenIter)
+			screenRes, err := r.runSimcChunked(ctx, char, s, screenCands, 0, screenIter, 48, func(done, total int) {
+				pct := 5 + int(float64(done)/float64(total)*15.0)
+				notify(fmt.Sprintf("stage 0 per-slot screening (%d/%d item/upgrade variants)", done, total), pct, estSpace)
+			})
 			if err != nil {
 				return nil, err
+			}
+			warnings = append(warnings, screenRes.Warnings...)
+			// Exclude any single-slot variants that caused simc to segfault during Stage 0 so Stage 1+ never hits them again!
+			if len(screenRes.CrashingInstanceIDs) > 0 {
+				if opts.ExcludedInstanceIDs == nil {
+					opts.ExcludedInstanceIDs = make(map[string]bool)
+				}
+				for instID := range screenRes.CrashingInstanceIDs {
+					opts.ExcludedInstanceIDs[instID] = true
+				}
 			}
 			variantDPS = make(map[string]float64, len(candToVariant)+len(char.EquippedItems))
 			for _, it := range char.EquippedItems {
@@ -144,7 +158,7 @@ func (r *Runner) RunOptimization(
 		}
 	}
 
-	notify("enumerating legal loadouts", 20, estSpace)
+	notify("enumerating legal loadouts", 22, estSpace)
 	gen := GenerateLegalLoadoutsWithScores(char, rules, opts, variantDPS)
 	if len(gen.Candidates) == 0 {
 		return nil, fmt.Errorf("no legal gear loadouts could be constructed for %s", char.Name)
@@ -154,14 +168,18 @@ func (r *Runner) RunOptimization(
 	stageCandidates := gen.Candidates
 
 	// Progressive 3-stage funnel (Raidbots Smart Sim style):
-	// Stage 1: > 32 combos -> fast 80-iter screen -> top 24
+	// Stage 1: > 32 combos -> fast 80-iter screen (chunked <= 64/batch for low RAM & live progress) -> top 24
 	if len(stageCandidates) > 32 {
 		iter1 := capIter(80, s.Iterations)
-		notify(fmt.Sprintf("stage 1 fast screening (%d combinations @ %d iter)", len(stageCandidates), iter1), 35, totalCombos)
-		res1, err := r.runSimcBatch(ctx, char, s, stageCandidates, 0, iter1)
+		res1, err := r.runSimcChunked(ctx, char, s, stageCandidates, 0, iter1, 64, func(done, total int) {
+			pct := 30 + int(float64(done)/float64(total)*30.0)
+			notify(fmt.Sprintf("stage 1 fast screening (%d/%d combinations @ %d iter)", done, total, iter1), pct, totalCombos)
+		})
 		if err != nil {
 			return nil, err
 		}
+		warnings = append(warnings, res1.Warnings...)
+		stageCandidates = filterHealthyCandidates(stageCandidates, res1.ProfilesetDPS)
 		stageCandidates = selectTopCandidates(stageCandidates, res1.ProfilesetDPS, 24)
 	}
 
@@ -169,19 +187,22 @@ func (r *Runner) RunOptimization(
 	if len(stageCandidates) > 8 {
 		iter2 := capIter(250, s.Iterations)
 		notify(fmt.Sprintf("stage 2 refinement (%d combinations @ %d iter)", len(stageCandidates), iter2), 62, totalCombos)
-		res2, err := r.runSimcBatch(ctx, char, s, stageCandidates, 0, iter2)
+		res2, err := r.runSimcBatchWithRetry(ctx, char, s, stageCandidates, 0, iter2)
 		if err != nil {
 			return nil, err
 		}
+		warnings = append(warnings, res2.Warnings...)
+		stageCandidates = filterHealthyCandidates(stageCandidates, res2.ProfilesetDPS)
 		stageCandidates = selectTopCandidates(stageCandidates, res2.ProfilesetDPS, 8)
 	}
 
 	// Stage 3: Final precision simulation on top <= 8 candidates at user's chosen target_error / iterations.
 	notify(fmt.Sprintf("final precision sim (top %d combinations)", len(stageCandidates)), 80, totalCombos)
-	finalRes, err := r.runSimcBatch(ctx, char, s, stageCandidates, s.TargetError, s.Iterations)
+	finalRes, err := r.runSimcBatchWithRetry(ctx, char, s, stageCandidates, s.TargetError, s.Iterations)
 	if err != nil {
 		return nil, err
 	}
+	warnings = append(warnings, finalRes.Warnings...)
 
 	notify("ranking results", 92, totalCombos)
 
@@ -207,7 +228,7 @@ func (r *Runner) RunOptimization(
 		MeanDPS:     finalRes.BaselineDPS,
 		DPSDelta:    0,
 		DPSDeltaPct: 0,
-		Swaps:       nil,
+		Swaps:       []GearSwap{},
 		Budget: upgrades.BudgetSummary{
 			Affordable:  true,
 			CrestsSpent: map[int]int{},
@@ -276,13 +297,243 @@ func (r *Runner) RunOptimization(
 		RawSearchSpace:    gen.RawSearchSpace,
 		Pruned:            gen.Pruned,
 		PruneExplanation:  gen.PruneExplanation,
+		Warnings:          warnings,
 		DurationMs:        time.Since(start).Milliseconds(),
 	}, nil
 }
 
 type simcBatchResult struct {
-	BaselineDPS   float64
-	ProfilesetDPS map[string]float64
+	BaselineDPS         float64
+	ProfilesetDPS       map[string]float64
+	Warnings            []string
+	CrashingInstanceIDs map[string]bool
+}
+
+// runSimcChunked splits large candidate sets into bounded chunks so peak RAM stays low and progress updates smoothly.
+func (r *Runner) runSimcChunked(
+	ctx context.Context,
+	char wowthing.CharacterProfile,
+	settings SimSettings,
+	candidates []CandidateLoadout,
+	targetError float64,
+	iterations int,
+	chunkSize int,
+	onChunk func(done, total int),
+) (*simcBatchResult, error) {
+	if chunkSize <= 0 || len(candidates) <= chunkSize {
+		if onChunk != nil {
+			onChunk(0, len(candidates))
+		}
+		res, err := r.runSimcBatchWithRetry(ctx, char, settings, candidates, targetError, iterations)
+		if err == nil && onChunk != nil {
+			onChunk(len(candidates), len(candidates))
+		}
+		return res, err
+	}
+
+	merged := &simcBatchResult{
+		ProfilesetDPS:       make(map[string]float64, len(candidates)),
+		CrashingInstanceIDs: make(map[string]bool),
+	}
+	var baselineSum float64
+	baselineCount := 0
+
+	for start := 0; start < len(candidates); start += chunkSize {
+		end := start + chunkSize
+		if end > len(candidates) {
+			end = len(candidates)
+		}
+		if onChunk != nil {
+			onChunk(start, len(candidates))
+		}
+		res, err := r.runSimcBatchWithRetry(ctx, char, settings, candidates[start:end], targetError, iterations)
+		if err != nil {
+			return nil, err
+		}
+		baselineSum += res.BaselineDPS
+		baselineCount++
+		for k, v := range res.ProfilesetDPS {
+			merged.ProfilesetDPS[k] = v
+		}
+		merged.Warnings = append(merged.Warnings, res.Warnings...)
+		for instID := range res.CrashingInstanceIDs {
+			merged.CrashingInstanceIDs[instID] = true
+		}
+	}
+	if baselineCount > 0 {
+		merged.BaselineDPS = baselineSum / float64(baselineCount)
+	}
+	if onChunk != nil {
+		onChunk(len(candidates), len(candidates))
+	}
+	return merged, nil
+}
+
+// runSimcBatchWithRetry runs a simc batch. If upstream SimulationCraft crashes with SIGSEGV:
+// 1. Retries once single-threaded (threads=1).
+// 2. If SIGSEGV persists, probes baseline alone to distinguish a baseline crash vs a single buggy bag/profileset item.
+// 3. When baseline is healthy, bisects the candidate batch to isolate and skip ONLY the crashing item(s),
+//    returning clear warnings instead of aborting the entire optimization.
+func (r *Runner) runSimcBatchWithRetry(
+	ctx context.Context,
+	char wowthing.CharacterProfile,
+	settings SimSettings,
+	candidates []CandidateLoadout,
+	targetError float64,
+	iterations int,
+) (*simcBatchResult, error) {
+	res, err := r.runSimcBatchWithThreads(ctx, char, settings, candidates, targetError, iterations, r.Threads)
+	if err == nil || !isSegfaultError(err) {
+		return res, err
+	}
+
+	// Step 1: Single-threaded retry.
+	if r.Threads > 1 {
+		res, err = r.runSimcBatchWithThreads(ctx, char, settings, candidates, targetError, iterations, 1)
+		if err == nil || !isSegfaultError(err) {
+			return res, err
+		}
+	}
+
+	// Step 2: Test baseline alone (no profilesets).
+	baseRes, baseErr := r.runSimcBatchWithThreads(ctx, char, settings, nil, 0, capIter(5, iterations), 1)
+	if baseErr != nil {
+		// Diagnose which equipped item or talent causes baseline SIGSEGV.
+		if diag := r.diagnoseBaselineSegfault(ctx, char, settings); diag != "" {
+			return nil, fmt.Errorf("SimulationCraft crashed with SIGSEGV on baseline character (%s): %w", diag, baseErr)
+		}
+		return nil, fmt.Errorf("SimulationCraft crashed with SIGSEGV on baseline character: %w", baseErr)
+	}
+
+	if len(candidates) == 0 {
+		return baseRes, nil
+	}
+
+	// Step 3: Baseline is healthy -> bisect candidates to isolate and skip the specific crashing item(s).
+	return r.bisectSegfaultBatch(ctx, char, settings, candidates, targetError, iterations, baseRes.BaselineDPS)
+}
+
+func (r *Runner) bisectSegfaultBatch(
+	ctx context.Context,
+	char wowthing.CharacterProfile,
+	settings SimSettings,
+	candidates []CandidateLoadout,
+	targetError float64,
+	iterations int,
+	baselineDPS float64,
+) (*simcBatchResult, error) {
+	if len(candidates) == 1 {
+		bad := candidates[0]
+		desc, badInstIDs := describeCandidateDiff(char.EquippedItems, bad)
+		return &simcBatchResult{
+			BaselineDPS:         baselineDPS,
+			ProfilesetDPS:       map[string]float64{},
+			Warnings:            []string{fmt.Sprintf("Skipped candidate (%s) because SimulationCraft crashed with SIGSEGV on it.", desc)},
+			CrashingInstanceIDs: badInstIDs,
+		}, nil
+	}
+
+	mid := len(candidates) / 2
+	merged := &simcBatchResult{
+		BaselineDPS:         baselineDPS,
+		ProfilesetDPS:       make(map[string]float64, len(candidates)),
+		CrashingInstanceIDs: make(map[string]bool),
+	}
+
+	for _, half := range [][]CandidateLoadout{candidates[:mid], candidates[mid:]} {
+		if len(half) == 0 {
+			continue
+		}
+		res, err := r.runSimcBatchWithThreads(ctx, char, settings, half, targetError, iterations, 1)
+		if err != nil && isSegfaultError(err) {
+			res, err = r.bisectSegfaultBatch(ctx, char, settings, half, targetError, iterations, baselineDPS)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range res.ProfilesetDPS {
+			merged.ProfilesetDPS[k] = v
+		}
+		merged.Warnings = append(merged.Warnings, res.Warnings...)
+		for instID := range res.CrashingInstanceIDs {
+			merged.CrashingInstanceIDs[instID] = true
+		}
+	}
+	return merged, nil
+}
+
+func (r *Runner) diagnoseBaselineSegfault(ctx context.Context, char wowthing.CharacterProfile, settings SimSettings) string {
+	// Test clearing talents first.
+	noTalents := char
+	noTalents.TalentLoadoutCode = ""
+	noTalents.FallbackClassTalents = ""
+	noTalents.FallbackSpecTalents = ""
+	noTalents.FallbackHeroTalents = ""
+	if _, err := r.runSimcBatchWithThreads(ctx, noTalents, settings, nil, 0, 1, 1); err == nil {
+		return fmt.Sprintf("triggered by character talents (source=%s); try syncing fresh talents from WoW Armory", char.TalentSource)
+	}
+	// Test removing each equipped item individually to pinpoint a buggy item/trinket in simc.
+	for _, slot := range equippedSlotOrder {
+		it, ok := char.EquippedItems[slot]
+		if !ok || slot == wowthing.SlotMainHand {
+			continue
+		}
+		trimmed := char
+		trimmed.EquippedItems = make(map[int]wowthing.GearItem, len(char.EquippedItems))
+		for s, eq := range char.EquippedItems {
+			if s != slot {
+				trimmed.EquippedItems[s] = eq
+			}
+		}
+		if _, err := r.runSimcBatchWithThreads(ctx, trimmed, settings, nil, 0, 1, 1); err == nil {
+			return fmt.Sprintf("triggered by equipped %s: %s (id=%d)", wowthing.SlotName(slot), it.Name, it.ItemID)
+		}
+	}
+	return ""
+}
+
+func describeCandidateDiff(equipped map[int]wowthing.GearItem, cand CandidateLoadout) (string, map[string]bool) {
+	swaps := computeSwaps(equipped, cand.Slots)
+	badInst := make(map[string]bool)
+	if len(swaps) == 0 {
+		return cand.ID, badInst
+	}
+	parts := make([]string, 0, len(swaps))
+	for _, sw := range swaps {
+		parts = append(parts, fmt.Sprintf("%s: %s (id=%d, ilvl=%d)", sw.SlotName, sw.ToItemName, sw.ToItemID, sw.ToItemLevel))
+	}
+	if len(swaps) == 1 {
+		for _, u := range cand.Slots {
+			if u.BaseItem.ItemID == swaps[0].ToItemID && u.BaseItem.Source == "bag" {
+				badInst[u.BaseItem.InstanceID] = true
+			}
+		}
+	}
+	return strings.Join(parts, ", "), badInst
+}
+
+func filterHealthyCandidates(cands []CandidateLoadout, scores map[string]float64) []CandidateLoadout {
+	if len(scores) == 0 {
+		return cands
+	}
+	out := make([]CandidateLoadout, 0, len(cands))
+	for _, c := range cands {
+		if _, ok := scores[c.ID]; ok {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return cands
+	}
+	return out
+}
+
+func isSegfaultError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "segmentation fault") || strings.Contains(lower, "signal: killed") || strings.Contains(lower, "sigsegv")
 }
 
 func (r *Runner) runSimcBatch(
@@ -293,6 +544,18 @@ func (r *Runner) runSimcBatch(
 	targetError float64,
 	iterations int,
 ) (*simcBatchResult, error) {
+	return r.runSimcBatchWithThreads(ctx, char, settings, candidates, targetError, iterations, r.Threads)
+}
+
+func (r *Runner) runSimcBatchWithThreads(
+	ctx context.Context,
+	char wowthing.CharacterProfile,
+	settings SimSettings,
+	candidates []CandidateLoadout,
+	targetError float64,
+	iterations int,
+	threads int,
+) (*simcBatchResult, error) {
 	tmpDir, err := os.MkdirTemp("", "wowthing-simc-*")
 	if err != nil {
 		return nil, fmt.Errorf("create temp sim directory: %w", err)
@@ -302,7 +565,7 @@ func (r *Runner) runSimcBatch(
 	inputPath := filepath.Join(tmpDir, "input.simc")
 	jsonPath := filepath.Join(tmpDir, "report.json")
 
-	simcInput := GenerateProfilesetSimc(char, settings, candidates, r.Threads, targetError, iterations, jsonPath)
+	simcInput := GenerateProfilesetSimc(char, settings, candidates, threads, targetError, iterations, jsonPath)
 	if err := os.WriteFile(inputPath, []byte(simcInput), 0o600); err != nil {
 		return nil, fmt.Errorf("write simc input: %w", err)
 	}
@@ -421,7 +684,7 @@ func selectTopCandidates(cands []CandidateLoadout, scores map[string]float64, ke
 }
 
 func computeSwaps(equipped map[int]wowthing.GearItem, winning map[int]upgrades.UpgradedItem) []GearSwap {
-	var swaps []GearSwap
+	swaps := []GearSwap{}
 	for _, slot := range equippedSlotOrder {
 		win, hasWin := winning[slot]
 		eq, hasEq := equipped[slot]

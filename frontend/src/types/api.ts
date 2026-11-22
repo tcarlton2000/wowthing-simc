@@ -151,6 +151,7 @@ export interface HealthResponse {
   status: string;
   dbOk: boolean;
   simcOk: boolean;
+  armoryOk?: boolean;
   simcVersion?: string;
   simcError?: string;
   dbError?: string;
@@ -238,6 +239,7 @@ export interface OptimizationResult {
   rawSearchSpace: number;
   pruned: boolean;
   pruneExplanation?: string;
+  warnings?: string[];
   durationMs: number;
 }
 

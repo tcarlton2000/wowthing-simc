@@ -110,6 +110,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":      status,
 		"dbOk":        dbErr == nil,
 		"simcOk":      simcErr == nil,
+		"armoryOk":    s.wtClient.HasBattleNet(),
 		"simcVersion": simcVersion,
 	}
 	if dbErr != nil {
@@ -220,6 +221,11 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 	}
 
 	settings := req.Settings.Sanitize()
+	if strings.EqualFold(req.Character.Role, "tank") && settings.FightStyle == "DungeonSlice" {
+		writeError(w, http.StatusBadRequest, "UNSUPPORTED_FIGHT_STYLE",
+			"SimulationCraft does not support DungeonSlice for Tank specs (causes inaccurate results or simc crashes). Choose Patchwerk, HecticAddCleave, or CleaveAdd instead.")
+		return
+	}
 	settingsBytes, _ := json.Marshal(settings)
 
 	maxCombos := req.MaxCombinations
@@ -372,9 +378,31 @@ func (s *Server) ensureValidTalents(ctx context.Context, char *wowthing.Characte
 	if char == nil {
 		return
 	}
-	// Already converted to valid entry:rank format on an earlier prepare call.
+	// Already resolved cleanly from WoW Armory or converted to valid entry:rank format on an earlier prepare call.
+	if char.TalentSource == "battlenet" && char.TalentLoadoutCode != "" {
+		return
+	}
 	if char.FallbackClassTalents != "" || char.FallbackSpecTalents != "" || char.FallbackHeroTalents != "" {
 		return
+	}
+
+	// Step 0 (Preferred): When Blizzard WoW Armory API credentials are configured, fetch live talents
+	// directly from WoW Armory first instead of relying on wowthing.org's cached talent string.
+	if s.wtClient.HasBattleNet() {
+		armoryChar := *char
+		if err := s.wtClient.FetchArmoryTalents(ctx, &armoryChar); err == nil && armoryChar.TalentLoadoutCode != "" {
+			if valErr := s.runner.ValidateTalentHash(ctx, armoryChar); valErr == nil {
+				char.TalentLoadoutCode = armoryChar.TalentLoadoutCode
+				char.TalentSource = "battlenet"
+				return
+			} else {
+				char.Warnings = append(char.Warnings,
+					fmt.Sprintf("Live WoW Armory talent hash was rejected by SimulationCraft (%v); checking fallback sources.", valErr))
+			}
+		} else if err != nil {
+			char.Warnings = append(char.Warnings,
+				fmt.Sprintf("Could not fetch talents from WoW Armory (%v); falling back to wowthing.org.", err))
+		}
 	}
 
 	// Step 1: If missing altogether, fetch from Raider.IO / Battle.net.

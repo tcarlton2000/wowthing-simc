@@ -447,3 +447,47 @@ exit 0
 	}
 }
 
+func TestRunner_BisectsAndSkipsCrashingProfileset(t *testing.T) {
+	tmpDir := t.TempDir()
+	// Fake simc that segfaults (emulates SIGSEGV via stderr + non-zero exit) whenever item id=299999 appears!
+	fakeSimc := filepath.Join(tmpDir, "segfault-simc")
+	script := `#!/bin/sh
+INPUT="$1"
+if grep -q "id=299999" "$INPUT"; then
+  echo "signal: segmentation fault" >&2
+  exit 139
+fi
+JSON_OUT=$(grep '^json2=' "$INPUT" | head -n1 | cut -d= -f2-)
+cat <<'EOF' > "$JSON_OUT"
+{
+  "sim": {
+    "players": [{"name": "Test", "collected_data": {"dps": {"mean": 100000.0}}}],
+    "profilesets": {"results": [{"name": "c_1", "mean": 105000.0}, {"name": "c_2", "mean": 103000.0}]}
+  }
+}
+EOF
+exit 0
+`
+	if err := os.WriteFile(fakeSimc, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake-simc: %v", err)
+	}
+
+	char := sampleCharacter()
+	char.BagItems = []wowthing.GearItem{
+		{InstanceID: "bag-good", Source: "bag", Slot: 1, ItemID: 200002, Name: "Good Helm", ItemLevel: 308, InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+		{InstanceID: "bag-crash", Source: "bag", Slot: 2, ItemID: 299999, Name: "Buggy Trinket", ItemLevel: 308, InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+	}
+
+	runner := &Runner{SimcBin: fakeSimc, Threads: 2, Timeout: 10 * time.Second}
+	res, err := runner.RunOptimization(context.Background(), char, upgrades.DefaultMidnightSeason2Rules(), DefaultSimSettings(), OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 50,
+	}, nil)
+	if err != nil {
+		t.Fatalf("expected bisection recovery to succeed, got err: %v", err)
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "Buggy Trinket") {
+		t.Fatalf("expected warning naming skipped crashing item 'Buggy Trinket', got %v", res.Warnings)
+	}
+}
+

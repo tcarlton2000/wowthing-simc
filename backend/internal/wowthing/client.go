@@ -119,7 +119,29 @@ func (c *Client) FetchUser(ctx context.Context, usernameInput, sessionCookie str
 	return parsed, nil
 }
 
-// ResolveMissingTalents fills a character's TalentLoadoutCode via Raider.IO / Battle.net if missing.
+// HasBattleNet returns true when Blizzard WoW Armory API credentials are configured.
+func (c *Client) HasBattleNet() bool {
+	return c != nil && c.talentResolver != nil && c.talentResolver.HasBattleNet()
+}
+
+// FetchArmoryTalents fetches the character's live talent loadout directly from Blizzard WoW Armory API.
+func (c *Client) FetchArmoryTalents(ctx context.Context, char *CharacterProfile) error {
+	if char == nil {
+		return fmt.Errorf("character is nil")
+	}
+	if !c.HasBattleNet() {
+		return fmt.Errorf("Battle.net Armory credentials are not configured")
+	}
+	code, err := c.talentResolver.ResolveBattleNet(ctx, char.Region, char.RealmSlug, char.Name)
+	if err != nil {
+		return err
+	}
+	char.TalentLoadoutCode = code
+	char.TalentSource = "battlenet"
+	return nil
+}
+
+// ResolveMissingTalents fills a character's TalentLoadoutCode via Armory / Raider.IO if missing.
 func (c *Client) ResolveMissingTalents(ctx context.Context, char *CharacterProfile) error {
 	if char == nil || char.TalentLoadoutCode != "" {
 		return nil

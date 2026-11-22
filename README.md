@@ -17,6 +17,17 @@ A local Dockerized web application that reads a World of Warcraft character from
 
 ## Quick Start (Docker Compose)
 
+1. *(Recommended for live WoW Armory talents)* Copy `.env.example` to `.env` and add free Blizzard Battle.net API credentials from [develop.battle.net/access/clients](https://develop.battle.net/access/clients):
+
+```bash
+cp .env.example .env
+# Edit .env and set BNET_CLIENT_ID and BNET_CLIENT_SECRET
+```
+
+When configured, the backend pulls live talents directly from Blizzard's WoW Armory API first (shown as **Armory: Connected** in the header) instead of relying on `wowthing.org`'s cached talent string.
+
+2. Build and start:
+
 ```bash
 docker compose up --build
 ```

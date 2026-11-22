@@ -344,3 +344,41 @@ func TestClient_FetchAndCacheAndTalentFallbackAndErrors(t *testing.T) {
 	}
 }
 
+func TestTalentResolver_PrefersBattleNetArmoryWhenConfigured(t *testing.T) {
+	bnetMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			w.Write([]byte(`{"access_token":"test_tok","expires_in":3600}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/specializations") {
+			w.Write([]byte(`{
+				"active_specialization": {"id": 268},
+				"specializations": [{
+					"specialization": {"id": 268},
+					"loadouts": [{"is_active": true, "talent_loadout_code": "CwQ_LIVE_FROM_ARMORY"}]
+				}]
+			}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer bnetMock.Close()
+
+	rioMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"talentLoadout":{"loadout_text":"CwQ_STALE_RAIDERIO"}}`))
+	}))
+	defer rioMock.Close()
+
+	resolver := NewTalentResolver(bnetMock.Client(), rioMock.URL, "client_id", "client_secret")
+	resolver.bnetOAuthURL = bnetMock.URL + "/token"
+	resolver.bnetAPIBaseURL = bnetMock.URL
+
+	code, source, err := resolver.Resolve(context.Background(), "us", "illidan", "Ninjanda")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if code != "CwQ_LIVE_FROM_ARMORY" || source != "battlenet" {
+		t.Fatalf("expected battlenet Armory priority, got code=%q source=%q", code, source)
+	}
+}
+

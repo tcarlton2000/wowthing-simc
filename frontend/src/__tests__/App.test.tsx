@@ -2,6 +2,8 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { RaidbotsExport } from '../components/RaidbotsExport';
 import { SimConfigurator } from '../components/SimConfigurator';
+import { SimResults } from '../components/SimResults';
+import type { OptimizationResult, SimJob } from '../types/api';
 
 describe('RaidbotsExport (AC-006)', () => {
   it('copies raw .simc to clipboard and shows confirmation without triggering any network sim call', async () => {
@@ -74,6 +76,56 @@ describe('SimConfigurator (AC-007)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Find Best Gear Locally/i }));
     expect(onRunSim).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SimResults (null swaps regression)', () => {
+  it('renders cleanly when baseline wins and swaps is null in JSON', () => {
+    const job: SimJob = {
+      id: 'job-1',
+      characterName: 'Ninjanda',
+      realmSlug: 'thunderhorn',
+      region: 'us',
+      specName: 'Brewmaster',
+      upgradeMode: 'gold-only',
+      status: 'completed',
+      stage: 'done',
+      progressPct: 100,
+      totalCombinations: 10,
+      settingsJson: '{}',
+      createdAt: 1700000000,
+      updatedAt: 1700000005,
+    };
+    const result = {
+      baselineDps: 97210,
+      winning: {
+        candidateId: 'baseline',
+        meanDps: 97210,
+        dpsDelta: 0,
+        dpsDeltaPct: 0,
+        swaps: null,
+        budget: { affordable: true, totalGoldCost: 0, crestsSpent: {} },
+      },
+      topCandidates: [],
+      totalCombinations: 10,
+      rawSearchSpace: 10,
+      pruned: false,
+      durationMs: 4200,
+    } as unknown as OptimizationResult;
+
+    render(
+      <SimResults
+        job={job}
+        result={result}
+        history={[job]}
+        onCancel={vi.fn()}
+        onSelectHistory={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.getByText(/Your currently equipped gear is already optimal for this mode!/i)
+    ).toBeInTheDocument();
   });
 });
 

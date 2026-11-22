@@ -12,46 +12,72 @@ import (
 	"time"
 )
 
-// TalentResolver fetches missing talent loadout strings from Raider.IO or Blizzard Battle.net Armory.
+// TalentResolver fetches character talent loadout strings directly from Blizzard WoW Armory API
+// (when BNET_CLIENT_ID/BNET_CLIENT_SECRET are configured) and falls back to Raider.IO.
 type TalentResolver struct {
 	httpClient       *http.Client
 	raiderIOBaseURL  string
 	bnetClientID     string
 	bnetClientSecret string
+	bnetOAuthURL     string
+	bnetAPIBaseURL   string // optional override for tests
 
 	mu          sync.Mutex
 	bnetToken   string
 	bnetExpires time.Time
 }
 
-// NewTalentResolver creates a talent fallback resolver.
+// NewTalentResolver creates a talent resolver supporting Blizzard WoW Armory and Raider.IO.
 func NewTalentResolver(httpClient *http.Client, raiderIOBaseURL, bnetClientID, bnetClientSecret string) *TalentResolver {
 	return &TalentResolver{
 		httpClient:       httpClient,
 		raiderIOBaseURL:  strings.TrimRight(raiderIOBaseURL, "/"),
-		bnetClientID:     bnetClientID,
-		bnetClientSecret: bnetClientSecret,
+		bnetClientID:     strings.TrimSpace(bnetClientID),
+		bnetClientSecret: strings.TrimSpace(bnetClientSecret),
+		bnetOAuthURL:     "https://oauth.battle.net/token",
 	}
 }
 
-// Resolve attempts to fetch an active talent loadout string from Raider.IO first,
-// then Blizzard Battle.net Armory API if client credentials are configured.
+// HasBattleNet returns true when Blizzard Battle.net Armory API credentials are configured.
+func (r *TalentResolver) HasBattleNet() bool {
+	return r != nil && r.bnetClientID != "" && r.bnetClientSecret != ""
+}
+
+// ResolveBattleNet fetches the character's active talent loadout string directly from Blizzard WoW Armory API.
+func (r *TalentResolver) ResolveBattleNet(ctx context.Context, region, realmSlug, charName string) (string, error) {
+	if !r.HasBattleNet() {
+		return "", fmt.Errorf("Battle.net credentials are not configured")
+	}
+	if region == "" || realmSlug == "" || charName == "" {
+		return "", fmt.Errorf("missing region, realm, or character name for Armory lookup")
+	}
+	return r.fetchBattleNet(ctx, region, realmSlug, charName)
+}
+
+// Resolve attempts to fetch an active talent loadout string:
+// 1. Blizzard WoW Armory API first (if BNET_CLIENT_ID / BNET_CLIENT_SECRET are configured)
+// 2. Raider.IO public API as fallback
 func (r *TalentResolver) Resolve(ctx context.Context, region, realmSlug, charName string) (loadout string, source string, err error) {
 	if region == "" || realmSlug == "" || charName == "" {
 		return "", "", fmt.Errorf("missing region, realm, or character name for talent lookup")
 	}
 
-	if code, rioErr := r.fetchRaiderIO(ctx, region, realmSlug, charName); rioErr == nil && code != "" {
-		return code, "raiderio", nil
-	} else if r.bnetClientID == "" || r.bnetClientSecret == "" {
-		return "", "", fmt.Errorf("raider.io talent lookup failed (%w) and Battle.net credentials are not configured", rioErr)
+	var bnetErr error
+	if r.HasBattleNet() {
+		if code, err := r.fetchBattleNet(ctx, region, realmSlug, charName); err == nil && code != "" {
+			return code, "battlenet", nil
+		} else {
+			bnetErr = err
+		}
 	}
 
-	code, bnetErr := r.fetchBattleNet(ctx, region, realmSlug, charName)
-	if bnetErr != nil {
-		return "", "", fmt.Errorf("talent fallback failed (Battle.net: %w)", bnetErr)
+	if code, rioErr := r.fetchRaiderIO(ctx, region, realmSlug, charName); rioErr == nil && code != "" {
+		return code, "raiderio", nil
+	} else if bnetErr != nil {
+		return "", "", fmt.Errorf("Armory lookup failed (%v) and Raider.IO failed (%w)", bnetErr, rioErr)
+	} else {
+		return "", "", fmt.Errorf("Raider.IO lookup failed (%w) and Battle.net credentials are not configured", rioErr)
 	}
-	return code, "battlenet", nil
 }
 
 type raiderIOProfileResponse struct {
@@ -118,8 +144,12 @@ func (r *TalentResolver) fetchBattleNet(ctx context.Context, region, realmSlug, 
 		return "", err
 	}
 	reg := strings.ToLower(region)
-	endpoint := fmt.Sprintf("https://%s.api.blizzard.com/profile/wow/character/%s/%s/specializations?namespace=profile-%s&locale=en_US",
-		reg,
+	apiBase := r.bnetAPIBaseURL
+	if apiBase == "" {
+		apiBase = fmt.Sprintf("https://%s.api.blizzard.com", reg)
+	}
+	endpoint := fmt.Sprintf("%s/profile/wow/character/%s/%s/specializations?namespace=profile-%s&locale=en_US",
+		strings.TrimRight(apiBase, "/"),
 		url.PathEscape(strings.ToLower(realmSlug)),
 		url.PathEscape(strings.ToLower(charName)),
 		reg,
@@ -152,17 +182,28 @@ func (r *TalentResolver) fetchBattleNet(ctx context.Context, region, realmSlug, 
 	if parsed.ActiveSpecialization != nil {
 		activeSpecID = parsed.ActiveSpecialization.ID
 	}
+	var firstFallback string
 	for _, spec := range parsed.Specializations {
 		if activeSpecID != 0 && spec.Specialization.ID != activeSpecID {
 			continue
 		}
 		for _, lo := range spec.Loadouts {
-			if lo.IsActive && strings.TrimSpace(lo.TalentLoadoutCode) != "" {
-				return strings.TrimSpace(lo.TalentLoadoutCode), nil
+			code := strings.TrimSpace(lo.TalentLoadoutCode)
+			if code == "" {
+				continue
+			}
+			if lo.IsActive {
+				return code, nil
+			}
+			if firstFallback == "" {
+				firstFallback = code
 			}
 		}
 	}
-	return "", fmt.Errorf("no active talent_loadout_code in Battle.net response")
+	if firstFallback != "" {
+		return firstFallback, nil
+	}
+	return "", fmt.Errorf("no talent_loadout_code in Battle.net Armory response")
 }
 
 func (r *TalentResolver) getBnetToken(ctx context.Context) (string, error) {
@@ -176,7 +217,11 @@ func (r *TalentResolver) getBnetToken(ctx context.Context) (string, error) {
 
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth.battle.net/token", strings.NewReader(form.Encode()))
+	oauthURL := r.bnetOAuthURL
+	if oauthURL == "" {
+		oauthURL = "https://oauth.battle.net/token"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, oauthURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
 	}

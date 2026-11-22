@@ -1,6 +1,7 @@
 import type { SimSettings, UpgradeMode } from '../types/api';
 
 interface SimConfiguratorProps {
+  characterRole?: string;
   mode: UpgradeMode;
   settings: SimSettings;
   simcAvailable: boolean;
@@ -20,6 +21,7 @@ const FIGHT_STYLES = [
 ];
 
 export function SimConfigurator({
+  characterRole,
   mode,
   settings,
   simcAvailable,
@@ -31,6 +33,8 @@ export function SimConfigurator({
   const update = <K extends keyof SimSettings>(key: K, value: SimSettings[K]) => {
     onSettingsChange({ ...settings, [key]: value });
   };
+  const unsupportedTankDungeonSlice =
+    characterRole === 'tank' && settings.fightStyle === 'DungeonSlice';
 
   return (
     <section className="card" aria-label="Local SimulationCraft Optimizer">
@@ -181,6 +185,27 @@ export function SimConfigurator({
         ))}
       </div>
 
+      {unsupportedTankDungeonSlice && (
+        <div className="banner warn" role="status">
+          SimulationCraft does not support <strong>DungeonSlice</strong> for Tank specs (results are
+          inaccurate and can crash <code>simc</code>).{' '}
+          <button
+            type="button"
+            style={{ marginLeft: 8, padding: '4px 10px' }}
+            onClick={() => update('fightStyle', 'HecticAddCleave')}
+          >
+            Switch to HecticAddCleave (M+ AoE)
+          </button>{' '}
+          <button
+            type="button"
+            style={{ marginLeft: 4, padding: '4px 10px' }}
+            onClick={() => update('fightStyle', 'Patchwerk')}
+          >
+            Switch to Patchwerk
+          </button>
+        </div>
+      )}
+
       {!simcAvailable && (
         <div className="banner warn" role="status">
           Local SimulationCraft binary is unavailable on the backend. Run via{' '}
@@ -192,7 +217,7 @@ export function SimConfigurator({
         <button
           type="button"
           className="primary"
-          disabled={running || !simcAvailable}
+          disabled={running || !simcAvailable || unsupportedTankDungeonSlice}
           onClick={onRunSim}
         >
           {running ? 'Simulation Running…' : 'Find Best Gear Locally'}
