@@ -1,0 +1,97 @@
+import type {
+  CharacterProfile,
+  HealthResponse,
+  PrepareCharacterResponse,
+  SeasonRules,
+  SimJob,
+  SimJobDetailResponse,
+  SimSettings,
+  UpgradeMode,
+  UserCharactersResponse,
+} from '../types/api';
+
+export class ApiClientError extends Error {
+  public readonly code: string;
+  public readonly status: number;
+
+  constructor(code: string, message: string, status: number) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      if (!res.ok) {
+        throw new ApiClientError('HTTP_ERROR', `HTTP ${res.status}: ${text.slice(0, 200)}`, res.status);
+      }
+      throw new ApiClientError('INVALID_JSON', 'Server returned invalid JSON', res.status);
+    }
+  }
+
+  if (!res.ok) {
+    const errObj = (parsed as { error?: { code?: string; message?: string } } | null)?.error;
+    throw new ApiClientError(
+      errObj?.code ?? 'HTTP_ERROR',
+      errObj?.message ?? `Request failed with status ${res.status}`,
+      res.status
+    );
+  }
+
+  return parsed as T;
+}
+
+export const api = {
+  getHealth: () => requestJSON<HealthResponse>('/api/health'),
+
+  getUpgradeRules: () => requestJSON<SeasonRules>('/api/upgrade-rules'),
+
+  fetchWowthingUser: (username: string, sessionCookie?: string) =>
+    requestJSON<UserCharactersResponse>('/api/wowthing/user', {
+      method: 'POST',
+      body: JSON.stringify({ username, sessionCookie: sessionCookie || '' }),
+    }),
+
+  prepareCharacter: (character: CharacterProfile) =>
+    requestJSON<PrepareCharacterResponse>('/api/character/prepare', {
+      method: 'POST',
+      body: JSON.stringify({ character }),
+    }),
+
+  createSim: (payload: {
+    character: CharacterProfile;
+    mode: UpgradeMode;
+    settings: SimSettings;
+    excludedInstanceIds?: string[];
+    pinnedBySlot?: Record<number, string>;
+    maxCombinations?: number;
+  }) =>
+    requestJSON<{ job: SimJob }>('/api/sims', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listSims: () => requestJSON<{ jobs: SimJob[] }>('/api/sims'),
+
+  getSim: (id: string) => requestJSON<SimJobDetailResponse>(`/api/sims/${encodeURIComponent(id)}`),
+
+  cancelSim: (id: string) =>
+    requestJSON<{ id: string; cancelled: boolean }>(`/api/sims/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+};
+

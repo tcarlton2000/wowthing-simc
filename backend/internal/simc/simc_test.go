@@ -1,0 +1,412 @@
+package simc
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/upgrades"
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
+)
+
+func sampleCharacter() wowthing.CharacterProfile {
+	return wowthing.CharacterProfile{
+		ID:                1,
+		Name:              "Arthas",
+		RealmName:         "Illidan",
+		RealmSlug:         "illidan",
+		Region:            "us",
+		Level:             90,
+		ClassID:           1, // Warrior (Plate)
+		ClassName:         "Warrior",
+		ClassSlug:         "warrior",
+		RaceID:            1,
+		RaceName:          "Human",
+		RaceSlug:          "human",
+		ActiveSpecID:      71, // Arms (2H)
+		SpecName:          "Arms",
+		SpecSlug:          "arms",
+		Role:              "attack",
+		Gold:              2000,
+		TalentLoadoutCode: "CcEAAAAAAAAAAAAAAAAAAAAAAA",
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead: {
+				InstanceID: "eq-1", Source: "equipped", Slot: wowthing.SlotHead,
+				ItemID: 200001, Name: "Plate Helm", ItemLevel: 298,
+				InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+				BonusIDs: []int{12003}, EnchantmentIDs: []int{7400}, GemIDs: []int{213455},
+			},
+			wowthing.SlotRing1: {
+				InstanceID: "eq-11", Source: "equipped", Slot: wowthing.SlotRing1,
+				ItemID: 200010, Name: "Embellished Ring A", ItemLevel: 305,
+				InventoryType: wowthing.InvFinger, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+				IsEmbellished: true,
+			},
+			wowthing.SlotRing2: {
+				InstanceID: "eq-12", Source: "equipped", Slot: wowthing.SlotRing2,
+				ItemID: 200011, Name: "Embellished Ring B", ItemLevel: 305,
+				InventoryType: wowthing.InvFinger, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+				IsEmbellished: true,
+			},
+			wowthing.SlotMainHand: {
+				InstanceID: "eq-16", Source: "equipped", Slot: wowthing.SlotMainHand,
+				ItemID: 200020, Name: "Great Axe", ItemLevel: 305,
+				InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: Weapon2HAxe,
+			},
+		},
+		BagItems: []wowthing.GearItem{
+			// Legal plate bag helm
+			{
+				InstanceID: "bag-helm", Source: "bag", Slot: 1,
+				ItemID: 200002, Name: "Upgraded Plate Helm", ItemLevel: 308,
+				InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+			},
+			// Illegal cloth helm (must be filtered out for Warrior!)
+			{
+				InstanceID: "bag-cloth", Source: "bag", Slot: 2,
+				ItemID: 200003, Name: "Cloth Hood", ItemLevel: 321,
+				InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorCloth,
+			},
+			// 3rd embellished item (cannot be worn simultaneously with Ring A + Ring B!)
+			{
+				InstanceID: "bag-emb-helm", Source: "bag", Slot: 3,
+				ItemID: 200004, Name: "Embellished Plate Helm", ItemLevel: 321,
+				InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+				IsEmbellished: true,
+			},
+			// Shield (Arms Warrior cannot use shield/offhand)
+			{
+				InstanceID: "bag-shield", Source: "bag", Slot: 4,
+				ItemID: 200030, Name: "Bulwark Shield", ItemLevel: 321,
+				InventoryType: wowthing.InvOffHand, ClassID: ItemClassArmor, SubclassID: ArmorShield,
+			},
+		},
+		Currencies: map[int]wowthing.CurrencyBalance{},
+	}
+}
+
+func TestGenerateRawRaidbotsSimc(t *testing.T) {
+	char := sampleCharacter()
+	out := GenerateRawRaidbotsSimc(char)
+
+	for _, want := range []string{
+		`warrior="Arthas"`,
+		"level=90",
+		"race=human",
+		"region=us",
+		"server=illidan",
+		"spec=arms",
+		"talents=CcEAAAAAAAAAAAAAAAAAAAAAAA",
+		"head=,id=200001,enchant_id=7400,gem_id=213455,bonus_id=12003",
+		"### Gear from Bags",
+		"# head=,id=200002",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("raw .simc missing %q\n---\n%s", want, out)
+		}
+	}
+}
+
+func TestGenerateLegalLoadouts_EnforcesArmorWeaponsAndEmbellishments(t *testing.T) {
+	char := sampleCharacter()
+	rules := upgrades.DefaultMidnightSeason2Rules()
+
+	res := GenerateLegalLoadouts(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 100,
+	})
+
+	if len(res.Candidates) == 0 {
+		t.Fatalf("expected legal candidates, got 0")
+	}
+
+	for _, cand := range res.Candidates {
+		embCount := 0
+		for slot, u := range cand.Slots {
+			if u.BaseItem.ItemID == 200003 {
+				t.Fatalf("illegal cloth helm included for plate warrior")
+			}
+			if u.BaseItem.ItemID == 200030 || slot == wowthing.SlotOffHand {
+				t.Fatalf("illegal off-hand/shield paired with 2H Arms warrior")
+			}
+			if u.BaseItem.IsEmbellished {
+				embCount++
+			}
+		}
+		if embCount > 2 {
+			t.Fatalf("loadout exceeded 2-embellishment limit: %d", embCount)
+		}
+	}
+	// Specifically: only eq-1 and bag-helm are legal with 2 embellished rings (2 candidates total).
+	if len(res.Candidates) != 2 {
+		t.Fatalf("expected exactly 2 legal loadouts (eq-1 or bag-helm), got %d", len(res.Candidates))
+	}
+}
+
+func TestRunner_MockSimcExecutionAndCancellation(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. Fake simc script that parses json2=... from input file and writes valid SimulationCraft JSON2 report.
+	fakeSimc := filepath.Join(tmpDir, "fake-simc")
+	script := `#!/bin/sh
+if [ "$1" = "display_build=1" ]; then
+  echo "SimulationCraft 1200-01 for World of Warcraft 12.0.0"
+  exit 0
+fi
+INPUT="$1"
+JSON_OUT=$(grep '^json2=' "$INPUT" | head -n1 | cut -d= -f2-)
+cat <<'EOF' > "$JSON_OUT"
+{
+  "sim": {
+    "players": [
+      {"name": "Arthas", "collected_data": {"dps": {"mean": 100000.0}}}
+    ],
+    "profilesets": {
+      "results": [
+        {"name": "c_1", "mean": 108500.0},
+        {"name": "c_2", "mean": 100000.0}
+      ]
+    }
+  }
+}
+EOF
+exit 0
+`
+	if err := os.WriteFile(fakeSimc, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake-simc: %v", err)
+	}
+
+	runner := &Runner{SimcBin: fakeSimc, Threads: 2, Timeout: 10 * time.Second}
+	ver, err := runner.CheckVersion(context.Background())
+	if err != nil || !strings.Contains(ver, "SimulationCraft") {
+		t.Fatalf("CheckVersion failed: ver=%q err=%v", ver, err)
+	}
+
+	char := sampleCharacter()
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	res, err := runner.RunOptimization(context.Background(), char, rules, DefaultSimSettings(), OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 50,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunOptimization failed: %v", err)
+	}
+	if res.BaselineDPS != 100000.0 || res.Winning.MeanDPS != 108500.0 {
+		t.Fatalf("unexpected DPS result: baseline=%.1f winning=%.1f", res.BaselineDPS, res.Winning.MeanDPS)
+	}
+	if res.Winning.WinningSimc == "" {
+		t.Fatalf("expected winning .simc string")
+	}
+
+	// 2. Cancellation test (AC-008): slow fake simc must terminate cleanly within 2 seconds.
+	slowSimc := filepath.Join(tmpDir, "slow-simc")
+	if err := os.WriteFile(slowSimc, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatalf("write slow-simc: %v", err)
+	}
+	slowRunner := &Runner{SimcBin: slowSimc, Threads: 1, Timeout: 15 * time.Second}
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, err = slowRunner.RunOptimization(cancelCtx, char, rules, DefaultSimSettings(), OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 50,
+	}, nil)
+	elapsed := time.Since(start)
+	if err != context.Canceled {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("cancellation took too long: %s", elapsed)
+	}
+
+	// 3. Non-zero exit test
+	failSimc := filepath.Join(tmpDir, "fail-simc")
+	if err := os.WriteFile(failSimc, []byte("#!/bin/sh\necho 'boom stderr' >&2\nexit 2\n"), 0o755); err != nil {
+		t.Fatalf("write fail-simc: %v", err)
+	}
+	failRunner := &Runner{SimcBin: failSimc, Threads: 1, Timeout: 5 * time.Second}
+	_, err = failRunner.RunOptimization(context.Background(), char, rules, DefaultSimSettings(), OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 50,
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "boom stderr") {
+		t.Fatalf("expected stderr diagnostic on simc failure, got %v", err)
+	}
+}
+
+func TestParseSpellQueryTalentsAndNodeConversion(t *testing.T) {
+	sample := `SimulationCraft 1210-01 for World of Warcraft 12.1.5.70529 Live
+Name         : Burning Rush
+Entry        : 91460
+Node         : 71949
+Definition   : 96462
+Tree         : class (1)
+Class        : warlock
+Max Rank     : 1
+Spell        : 111400
+
+Name         : Summon Demonic Tyrant
+Entry        : 91500
+Node         : 72000
+Tree         : spec (2)
+Class        : warlock
+Spec         : demonology (266)
+Max Rank     : 1
+Spell        : 265187
+
+Name         : Diabolic Ritual
+Entry        : 95001
+Node         : 99001
+Tree         : hero (3)
+Class        : warlock
+Spec         : demonology (266)
+Max Rank     : 1
+Spell        : 428514
+`
+	defs := parseSpellQueryTalents(sample)
+	if len(defs) != 3 {
+		t.Fatalf("expected 3 parsed talent defs, got %d", len(defs))
+	}
+	if defs[0].EntryID != 91460 || defs[0].NodeID != 71949 || defs[0].Tree != "class" || defs[0].SpellID != 111400 {
+		t.Fatalf("unexpected def[0]: %+v", defs[0])
+	}
+	if defs[1].SpecID != 266 || defs[1].Tree != "spec" || defs[2].Tree != "hero" {
+		t.Fatalf("unexpected spec/hero defs: %+v / %+v", defs[1], defs[2])
+	}
+
+	// Verify header emits class_talents/spec_talents/hero_talents when Fallback* fields are populated.
+	ch := sampleCharacter()
+	ch.FallbackClassTalents = "91460:1"
+	ch.FallbackSpecTalents = "91500:1"
+	ch.FallbackHeroTalents = "95001:1"
+	out := GenerateRawRaidbotsSimc(ch)
+	if strings.Contains(out, "talents=CcE") {
+		t.Fatalf("expected stale talents= hash to be replaced by fallback entry lists:\n%s", out)
+	}
+	for _, want := range []string{"class_talents=91460:1", "spec_talents=91500:1", "hero_talents=95001:1"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in generated simc:\n%s", want, out)
+		}
+	}
+}
+
+func TestRegression_NoNegativeDPS_NoTrinketDowngrade_MaxFreeOffhand(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	advBonuses := []int{11001, 11002, 11003, 11004, 11005, 11006}
+	champBonuses := []int{12001, 12002, 12003, 12004, 12005, 12006}
+
+	// Reproduces user's exact scenario:
+	// - Equipped Lost Idol of the Hash'ey (292) + Bag copy of Lost Idol (Adventurer 1/6 266 -> 282)
+	// - Equipped 305 2H Staff + Bag 305 1H Blade + Bag Champion 2/6 (295) Off-Hand (must jump straight to 305!)
+	char := wowthing.CharacterProfile{
+		ID: 42, Name: "Cieta", RealmName: "Illidan", RealmSlug: "illidan", Region: "us",
+		Level: 90, ClassID: 9, ClassSlug: "warlock", RaceSlug: "human",
+		ActiveSpecID: 266, SpecName: "Demonology", SpecSlug: "demonology", Role: "spell",
+		Gold: 5000,
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotTrinket1: {
+				InstanceID: "eq-13", Source: "equipped", Slot: wowthing.SlotTrinket1,
+				ItemID: 250100, Name: "Lost Idol of the Hash'ey", ItemLevel: 292,
+				InventoryType: wowthing.InvTrinket, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+			},
+			wowthing.SlotTrinket2: {
+				InstanceID: "eq-14", Source: "equipped", Slot: wowthing.SlotTrinket2,
+				ItemID: 250101, Name: "Other Trinket", ItemLevel: 305,
+				InventoryType: wowthing.InvTrinket, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+			},
+			wowthing.SlotMainHand: {
+				InstanceID: "eq-16", Source: "equipped", Slot: wowthing.SlotMainHand,
+				ItemID: 250200, Name: "Enshrined Ceremonial Scepter", ItemLevel: 305,
+				InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: WeaponStaff,
+			},
+		},
+		BagItems: []wowthing.GearItem{
+			{
+				InstanceID: "bag-idol-low", Source: "bag", Slot: 1,
+				ItemID: 250100, Name: "Lost Idol of the Hash'ey", ItemLevel: 266,
+				InventoryType: wowthing.InvTrinket, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+				BonusIDs: []int{advBonuses[0]},
+				Upgrade:  &wowthing.UpgradeInfo{TrackID: 971, TrackName: "Adventurer", CurrentRank: 1, MaxRank: 6, BonusID: advBonuses[0], TrackBonusIDs: advBonuses, CurrentSeason: true},
+			},
+			{
+				InstanceID: "bag-blade", Source: "bag", Slot: 2,
+				ItemID: 250201, Name: "Preyhunter's Ritual Blade", ItemLevel: 305,
+				InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponDagger,
+			},
+			{
+				InstanceID: "bag-horn", Source: "bag", Slot: 3,
+				ItemID: 250202, Name: "Soulsinger's Horn", ItemLevel: 295,
+				InventoryType: wowthing.InvHeldInOffHand, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+				BonusIDs: []int{champBonuses[1]},
+				Upgrade:  &wowthing.UpgradeInfo{TrackID: 973, TrackName: "Champion", CurrentRank: 2, MaxRank: 6, BonusID: champBonuses[1], TrackBonusIDs: champBonuses, CurrentSeason: true},
+			},
+		},
+		Currencies: map[int]wowthing.CurrencyBalance{},
+	}
+
+	gen := GenerateLegalLoadouts(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeGoldOnly,
+		MaxCombinations: 100,
+	})
+
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected legal candidates")
+	}
+
+	sawOffhand305 := false
+	for _, cand := range gen.Candidates {
+		for _, u := range cand.Slots {
+			// Must NEVER select the strictly inferior bag copy (266->282) when equipped copy is 292.
+			if u.BaseItem.InstanceID == "bag-idol-low" {
+				t.Fatalf("dominated bag trinket Lost Idol (282) must not be selected over equipped 292 copy")
+			}
+			// Off-hand Soulsinger's Horn must collapse 0-crest upgrades straight to 305 (Champion 5/6), never 295/298/302!
+			if u.BaseItem.InstanceID == "bag-horn" {
+				if u.TargetItemLvl != 305 || u.TargetRank != 5 {
+					t.Fatalf("expected Soulsinger's Horn to upgrade straight to 305 (rank 5) via 305 2H discount, got ilvl=%d rank=%d", u.TargetItemLvl, u.TargetRank)
+				}
+				sawOffhand305 = true
+			}
+		}
+	}
+	if !sawOffhand305 {
+		t.Fatalf("expected MH+OH candidate with Soulsinger's Horn at 305")
+	}
+
+	// Verify Runner NEVER returns a negative DPS gain when every candidate sims lower than baseline!
+	tmpDir := t.TempDir()
+	fakeSimc := filepath.Join(tmpDir, "fake-simc")
+	script := `#!/bin/sh
+JSON_OUT=$(grep '^json2=' "$1" | head -n1 | cut -d= -f2-)
+cat <<'EOF' > "$JSON_OUT"
+{
+  "sim": {
+    "players": [{"name": "Cieta", "collected_data": {"dps": {"mean": 160711.0}}}],
+    "profilesets": {"results": [{"name": "c_1", "mean": 160498.0}, {"name": "c_2", "mean": 160200.0}]}
+  }
+}
+EOF
+exit 0
+`
+	if err := os.WriteFile(fakeSimc, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake-simc: %v", err)
+	}
+	runner := &Runner{SimcBin: fakeSimc, Threads: 2, Timeout: 10 * time.Second}
+	res, err := runner.RunOptimization(context.Background(), char, rules, DefaultSimSettings(), OptimizeOptions{
+		Mode:            upgrades.ModeGoldOnly,
+		MaxCombinations: 50,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunOptimization: %v", err)
+	}
+	if res.Winning.CandidateID != "baseline" || res.Winning.DPSDelta < 0 || len(res.Winning.Swaps) != 0 {
+		t.Fatalf("expected baseline winner with 0 delta and 0 swaps when candidates lose DPS, got %+v", res.Winning)
+	}
+}
+

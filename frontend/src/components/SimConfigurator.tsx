@@ -1,0 +1,201 @@
+import type { SimSettings, UpgradeMode } from '../types/api';
+
+interface SimConfiguratorProps {
+  mode: UpgradeMode;
+  settings: SimSettings;
+  simcAvailable: boolean;
+  running: boolean;
+  onModeChange: (mode: UpgradeMode) => void;
+  onSettingsChange: (next: SimSettings) => void;
+  onRunSim: () => void;
+}
+
+const FIGHT_STYLES = [
+  { value: 'Patchwerk', label: 'Patchwerk (Single-Target / Pure DPS)' },
+  { value: 'DungeonSlice', label: 'DungeonSlice (Mythic+ Mix)' },
+  { value: 'HecticAddCleave', label: 'HecticAddCleave (Heavy AoE / Movement)' },
+  { value: 'CleaveAdd', label: 'CleaveAdd (Sustained Cleave)' },
+  { value: 'LightMovement', label: 'LightMovement' },
+  { value: 'HeavyMovement', label: 'HeavyMovement' },
+];
+
+export function SimConfigurator({
+  mode,
+  settings,
+  simcAvailable,
+  running,
+  onModeChange,
+  onSettingsChange,
+  onRunSim,
+}: SimConfiguratorProps) {
+  const update = <K extends keyof SimSettings>(key: K, value: SimSettings[K]) => {
+    onSettingsChange({ ...settings, [key]: value });
+  };
+
+  return (
+    <section className="card" aria-label="Local SimulationCraft Optimizer">
+      <h2>Option B: Run Local SimulationCraft Optimization</h2>
+
+      <h3>Upgrade Mode</h3>
+      <div className="mode-cards" role="radiogroup" aria-label="Gear upgrade mode">
+        <label className={`mode-card ${mode === 'existing' ? 'active' : ''}`}>
+          <input
+            type="radio"
+            name="upgrade-mode"
+            value="existing"
+            checked={mode === 'existing'}
+            onChange={() => onModeChange('existing')}
+          />
+          <strong>Existing Item Level</strong>
+          <span>Optimize equipped + bag gear strictly at current item levels with zero upgrades.</span>
+        </label>
+
+        <label className={`mode-card ${mode === 'gold-only' ? 'active' : ''}`}>
+          <input
+            type="radio"
+            name="upgrade-mode"
+            value="gold-only"
+            checked={mode === 'gold-only'}
+            onChange={() => onModeChange('gold-only')}
+          />
+          <strong>Upgrade with Gold Only</strong>
+          <span>Apply 0-crest upgrades up to each slot&apos;s unlocked high-water ilvl within your gold balance.</span>
+        </label>
+
+        <label className={`mode-card ${mode === 'all-currency' ? 'active' : ''}`}>
+          <input
+            type="radio"
+            name="upgrade-mode"
+            value="all-currency"
+            checked={mode === 'all-currency'}
+            onChange={() => onModeChange('all-currency')}
+          />
+          <strong>Upgrade Using All Currency</strong>
+          <span>Shared multi-slot crest + gold budget with crest up-conversion &amp; 50% Warband discounts.</span>
+        </label>
+      </div>
+
+      <h3>Encounter &amp; Precision Settings</h3>
+      <div className="grid-3">
+        <div className="field">
+          <label htmlFor="sim-fight-style">Fight Style</label>
+          <select
+            id="sim-fight-style"
+            value={settings.fightStyle}
+            onChange={(e) => update('fightStyle', e.target.value)}
+          >
+            {FIGHT_STYLES.map((fs) => (
+              <option key={fs.value} value={fs.value}>
+                {fs.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="sim-targets">Targets</label>
+          <input
+            id="sim-targets"
+            type="number"
+            min={1}
+            max={20}
+            value={settings.targets}
+            onChange={(e) => update('targets', Math.max(1, Number(e.target.value) || 1))}
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="sim-duration">Duration (seconds)</label>
+          <input
+            id="sim-duration"
+            type="number"
+            min={30}
+            max={1200}
+            step={30}
+            value={settings.durationSec}
+            onChange={(e) => update('durationSec', Math.max(30, Number(e.target.value) || 300))}
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="sim-target-error">Target Error (%)</label>
+          <input
+            id="sim-target-error"
+            type="number"
+            min={0.05}
+            max={1.0}
+            step={0.05}
+            value={settings.targetError}
+            onChange={(e) => update('targetError', Number(e.target.value) || 0.2)}
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="sim-flask">Flask (optional SimC token)</label>
+          <input
+            id="sim-flask"
+            type="text"
+            placeholder="e.g. tempered_mastery"
+            value={settings.flask}
+            onChange={(e) => update('flask', e.target.value)}
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="sim-food">Food (optional SimC token)</label>
+          <input
+            id="sim-food"
+            type="text"
+            placeholder="e.g. feast_of_the_midnight_masquerade"
+            value={settings.food}
+            onChange={(e) => update('food', e.target.value)}
+          />
+        </div>
+      </div>
+
+      <h3>Raid Buffs &amp; Consumables</h3>
+      <div className="checkbox-grid">
+        {(
+          [
+            ['bloodlust', 'Bloodlust / Heroism'],
+            ['arcaneIntellect', 'Arcane Intellect'],
+            ['battleShout', 'Battle Shout'],
+            ['fortitude', 'Power Word: Fortitude'],
+            ['markOfTheWild', 'Mark of the Wild'],
+            ['chaosBrand', 'Chaos Brand'],
+            ['mysticTouch', 'Mystic Touch'],
+            ['augmentRune', 'Augment Rune'],
+          ] as const
+        ).map(([key, label]) => (
+          <label key={key} className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={settings[key]}
+              onChange={(e) => update(key, e.target.checked)}
+            />
+            {label}
+          </label>
+        ))}
+      </div>
+
+      {!simcAvailable && (
+        <div className="banner warn" role="status">
+          Local SimulationCraft binary is unavailable on the backend. Run via{' '}
+          <code>docker compose up --build</code> to bundle <code>simc</code> automatically.
+        </div>
+      )}
+
+      <div className="actions-bar" style={{ marginTop: 14 }}>
+        <button
+          type="button"
+          className="primary"
+          disabled={running || !simcAvailable}
+          onClick={onRunSim}
+        >
+          {running ? 'Simulation Running…' : 'Find Best Gear Locally'}
+        </button>
+      </div>
+    </section>
+  );
+}
+

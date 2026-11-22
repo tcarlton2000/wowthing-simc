@@ -1,0 +1,66 @@
+import { useState } from 'react';
+
+interface RaidbotsExportProps {
+  characterName: string;
+  rawSimc: string;
+}
+
+export function RaidbotsExport({ characterName, rawSimc }: RaidbotsExportProps) {
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+
+  const handleCopy = async () => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(rawSimc);
+        setCopyStatus('Copied raw .simc to clipboard — ready to paste into raidbots.com Top Gear.');
+      } else {
+        setCopyStatus('Clipboard API unavailable in this browser context. Select and copy from the box below or click Download .simc.');
+      }
+    } catch {
+      setCopyStatus('Clipboard write was blocked. Select and copy from the box below or click Download .simc.');
+    }
+  };
+
+  const handleDownload = () => {
+    const blob = new Blob([rawSimc], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${characterName.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}.simc`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <section className="card" aria-label="Raidbots SimC Export">
+      <h2>Option A: Export Raw .simc for Raidbots</h2>
+      <p className="small-muted" style={{ marginTop: 0 }}>
+        Generates your exact current item levels, talents, and bag gear in Raidbots Top Gear format.
+        Upgrade mode settings apply only to local SimulationCraft optimization below.
+      </p>
+
+      <div className="actions-bar">
+        <button type="button" className="primary" onClick={handleCopy} disabled={!rawSimc}>
+          Copy .simc for Raidbots
+        </button>
+        <button type="button" onClick={handleDownload} disabled={!rawSimc}>
+          Download .simc
+        </button>
+      </div>
+
+      {copyStatus && (
+        <div className="banner success" role="status">
+          {copyStatus}
+        </div>
+      )}
+
+      <textarea
+        className="mono"
+        aria-label="Raw SimulationCraft export"
+        readOnly
+        value={rawSimc}
+      />
+    </section>
+  );
+}
+

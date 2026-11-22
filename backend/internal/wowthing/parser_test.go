@@ -1,0 +1,346 @@
+package wowthing
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/db"
+)
+
+func TestParseUsername(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"fred", "fred", false},
+		{"https://wowthing.org/user/fred#/characters/gear", "fred", false},
+		{"wowthing.org/user/my_user-99/", "my_user-99", false},
+		{"", "", true},
+		{"https://wowthing.org/notuser/fred", "", true},
+		{"bad user name!", "", true},
+	}
+	for _, tc := range cases {
+		got, err := ParseUsername(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("ParseUsername(%q) err=%v, wantErr=%v", tc.in, err, tc.wantErr)
+		}
+		if got != tc.want {
+			t.Fatalf("ParseUsername(%q)=%q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func makeSyntheticStaticJSON() []byte {
+	return []byte(`{
+		"characterClasses": {
+			"1": {"id": 1, "name": "Warrior", "slug": "warrior", "armorMask": 8}
+		},
+		"characterRaces": {
+			"1": {"id": 1, "name": "Human", "slug": "human", "faction": 0}
+		},
+		"characterSpecializations": {
+			"71": {"id": 71, "classId": 1, "name": "Arms", "primaryStat": 1, "role": 2}
+		},
+		"rawRealms": [
+			[57, 1, 57, "Illidan", "illidan", "enUS"]
+		],
+		"rawCurrencies": [
+			[3444, 250, 90, 90, 0, 0, 0, "Champion Mistcrest"]
+		]
+	}`)
+}
+
+func makeSyntheticItemJSON() []byte {
+	return []byte(`{
+		"names": ["Greathelm of Testing", "Bag Helm of Power", "Embellished Ring", "Hearthstone"],
+		"classMasks": [0],
+		"raceMasks": [0],
+		"classIdSubclassIdInventoryTypes": [
+			[4, 4, 1],
+			[4, 0, 11],
+			[15, 0, 0]
+		],
+		"rawItems": [
+			[200001, 0, 0, 0, 0, 4, 1, 0, 11, 292, 1, 0],
+			[1, 1, 0, 0, 0, 4, 1, 0, 11, 292, 1, 0],
+			[1, 2, 0, 0, 1, 4, 0, 0, 11, 305, 1, 0],
+			[1, 3, 0, 0, 2, 1, 0, 0, 0, 1, 1, 0]
+		],
+		"limitCategories": {"512": 2},
+		"limitCategoryItems": {},
+		"itemBonusListGroups": {
+			"615": {
+				"973": [12001, 12002, 12003, 12004, 12005, 12006]
+			}
+		},
+		"rawItemBonuses": [
+			[8901, [[35, 512]]],
+			[8790, [[25, 32]]]
+		]
+	}`)
+}
+
+// makeSyntheticCharacterArray constructs an exact 54-element ApiUserCharacterConverter positional array.
+func makeSyntheticCharacterArray(publicMode bool, includeTalents bool) []any {
+	arr := make([]any, 54)
+	arr[0] = 101           // Id
+	arr[1] = "Testwar"     // Name
+	arr[2] = 0             // IsResting
+	arr[3] = 0             // IsWarMode
+	arr[4] = 1             // AccountId
+	arr[5] = 71            // ActiveSpecId (Arms)
+	arr[6] = 90            // Level
+	arr[7] = 0             // LevelXp
+	arr[8] = 0             // ChromieTime
+	arr[9] = 1             // ClassId (Warrior)
+	arr[10] = 298          // EquippedItemLevel
+	arr[11] = 0            // Faction
+	arr[12] = 0            // Gender
+	arr[13] = 0            // GuildId
+	arr[14] = 1000         // PlayedTotal
+	arr[15] = 1            // RaceId (Human)
+	arr[16] = 57           // RealmId (Illidan)
+	arr[17] = 0            // RestedExperience
+	if publicMode {
+		arr[18] = 0
+	} else {
+		arr[18] = 5000 // Gold
+	}
+	arr[19] = 0
+	arr[20] = "Silvermoon"
+	arr[21] = "Silvermoon"
+	// 22..27 timestamps
+	for i := 22; i <= 27; i++ {
+		arr[i] = 1700000000
+	}
+	arr[28] = map[string]any{} // Configuration
+	arr[29] = map[string]any{} // Auras
+	// 30: EquippedItems
+	arr[30] = map[string]any{
+		"1":  []any{0, 0, 200001, 298, 4, []int{12003}, []int{7400}, []int{213455}},
+		"11": []any{0, 5, 200003, 305, 4, []int{8901, 8790}, []int{}, []int{}},
+	}
+	arr[31] = map[string]any{}
+	arr[32] = map[string]any{}
+	// 33: HighestItemLevel (RedundancyHead = 0 -> 302)
+	arr[33] = map[string]int{"0": 302}
+	arr[34] = []int{}
+	for i := 35; i <= 48; i++ {
+		arr[i] = map[string]any{}
+	}
+	// 49: RawCurrencies
+	arr[49] = [][]any{
+		{3444, 60, 0, 120, 0, 0, 60, 90},
+	}
+	// 50: RawItems (bag container slot=0 ignored; bag helm slot=1 included; hearthstone non-equippable ignored)
+	if publicMode {
+		arr[50] = [][]any{
+			{1, 0, 0, 200004, 1, 0, 0, 0, 1, 1, 0},
+		}
+	} else {
+		arr[50] = [][]any{
+			{1, 0, 0, 200004, 1, 0, 0, 0, 1, 1, 0},
+			{1, 0, 1, 200002, 1, 0, 0, 0, 292, 4, 0, []int{12001}, []int{}},
+			{1, 0, 2, 200004, 1, 0, 0, 0, 1, 1, 0},
+		}
+	}
+	arr[51] = map[string]any{}
+	// 52: RawSpecializations
+	if includeTalents {
+		arr[52] = map[string]any{
+			"71": map[string]any{
+				"loadouts": []any{
+					map[string]any{
+						"active":      true,
+						"heroTreeId":  1,
+						"loadoutCode": "CcEAAAAAAAAAAAAAAAAAAAAAAA",
+					},
+				},
+			},
+		}
+	} else {
+		arr[52] = map[string]any{}
+	}
+	arr[53] = []any{[]any{}, []any{}, []any{}}
+	return arr
+}
+
+func TestParseUserData_PrivateAndPublicAndSchemaDrift(t *testing.T) {
+	staticMeta, err := ParseStaticMetadata(makeSyntheticStaticJSON(), "hash1")
+	if err != nil {
+		t.Fatalf("ParseStaticMetadata: %v", err)
+	}
+	itemMeta, err := ParseItemMetadata(makeSyntheticItemJSON(), "hash2")
+	if err != nil {
+		t.Fatalf("ParseItemMetadata: %v", err)
+	}
+
+	// Verify upgrade track & embellishment decoding.
+	upg, ok := itemMeta.BonusToUpgrade[12003]
+	if !ok || upg.TrackName != "Champion" || upg.CurrentRank != 3 || upg.MaxRank != 6 || len(upg.TrackBonusIDs) != 6 {
+		t.Fatalf("unexpected upgrade info: %+v (ok=%v)", upg, ok)
+	}
+
+	// Private payload
+	rawPriv, _ := json.Marshal(map[string]any{
+		"public":        false,
+		"warbankGold":   12000,
+		"charactersRaw": []any{makeSyntheticCharacterArray(false, true)},
+	})
+	resp, err := ParseUserData(rawPriv, "testuser", staticMeta, itemMeta, map[int]int64{40942: 1700000000})
+	if err != nil {
+		t.Fatalf("ParseUserData private: %v", err)
+	}
+	if resp.PublicMode || len(resp.Characters) != 1 {
+		t.Fatalf("unexpected resp: public=%v chars=%d", resp.PublicMode, len(resp.Characters))
+	}
+	ch := resp.Characters[0]
+	if ch.Name != "Testwar" || ch.RealmSlug != "illidan" || ch.ClassSlug != "warrior" || ch.SpecSlug != "arms" {
+		t.Fatalf("unexpected character identity: %+v", ch)
+	}
+	if ch.Gold != 5000 || ch.TalentLoadoutCode != "CcEAAAAAAAAAAAAAAAAAAAAAAA" || ch.TalentSource != "wowthing" {
+		t.Fatalf("unexpected gold/talents: gold=%d talents=%q source=%q", ch.Gold, ch.TalentLoadoutCode, ch.TalentSource)
+	}
+	if len(ch.BagItems) != 1 || ch.BagItems[0].ItemID != 200002 || ch.BagItems[0].Upgrade == nil || ch.BagItems[0].Upgrade.CurrentRank != 1 {
+		t.Fatalf("expected 1 equippable bag helm with upgrade info, got %+v", ch.BagItems)
+	}
+	if ring, ok := ch.EquippedItems[SlotRing1]; !ok || !ring.IsEmbellished || len(ring.CraftedStats) != 1 {
+		t.Fatalf("expected embellished crafted ring, got %+v", ring)
+	}
+	if ch.Currencies[3444].Quantity != 60 || ch.HighestItemLevel[RedundancyHead] != 302 {
+		t.Fatalf("unexpected currencies/highwater: %+v / %+v", ch.Currencies, ch.HighestItemLevel)
+	}
+
+	// Public payload produces notice and empty bags
+	rawPub, _ := json.Marshal(map[string]any{
+		"public":        true,
+		"charactersRaw": []any{makeSyntheticCharacterArray(true, true)},
+	})
+	pubResp, err := ParseUserData(rawPub, "testuser", staticMeta, itemMeta, nil)
+	if err != nil {
+		t.Fatalf("ParseUserData public: %v", err)
+	}
+	if !pubResp.PublicMode || len(pubResp.Notices) == 0 || len(pubResp.Characters[0].BagItems) != 0 {
+		t.Fatalf("expected public notice and 0 bag items, got notices=%v bags=%d", pubResp.Notices, len(pubResp.Characters[0].BagItems))
+	}
+
+	// Schema drift (truncated character array)
+	rawBroken, _ := json.Marshal(map[string]any{
+		"public":        false,
+		"charactersRaw": []any{[]any{1, "Broken"}},
+	})
+	_, err = ParseUserData(rawBroken, "testuser", staticMeta, itemMeta, nil)
+	if !errors.Is(err, ErrSchemaDrift) {
+		t.Fatalf("expected ErrSchemaDrift, got %v", err)
+	}
+}
+
+func TestClient_FetchAndCacheAndTalentFallbackAndErrors(t *testing.T) {
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	var staticHits atomic.Int32
+	var itemHits atomic.Int32
+	const secretCookie = "SUPER_SECRET_COOKIE_VALUE_DO_NOT_LEAK"
+
+	wtServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/static-enUS."):
+			if strings.Contains(r.URL.Path, "00000000000000000000000000000000") {
+				http.Redirect(w, r, "/api/static-enUS.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json", http.StatusFound)
+				return
+			}
+			staticHits.Add(1)
+			w.Write(makeSyntheticStaticJSON())
+		case strings.HasPrefix(r.URL.Path, "/api/item-enUS."):
+			if strings.Contains(r.URL.Path, "00000000000000000000000000000000") {
+				http.Redirect(w, r, "/api/item-enUS.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json", http.StatusFound)
+				return
+			}
+			itemHits.Add(1)
+			w.Write(makeSyntheticItemJSON())
+		case r.URL.Path == "/api/user/gooduser/private-0.json":
+			http.Redirect(w, r, "/api/user/gooduser/private-1700000000.json", http.StatusFound)
+		case r.URL.Path == "/api/user/gooduser/private-1700000000.json":
+			if !strings.Contains(r.Header.Get("Cookie"), secretCookie) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"public":        false,
+				"charactersRaw": []any{makeSyntheticCharacterArray(false, false)},
+			})
+			w.Write(raw)
+		case r.URL.Path == "/api/user/gooduser/achievements-0.json":
+			w.Write([]byte(`{"achievements":{"40942":1700000000}}`))
+		case strings.HasPrefix(r.URL.Path, "/api/user/forbidden/"):
+			w.WriteHeader(http.StatusForbidden)
+		case strings.HasPrefix(r.URL.Path, "/api/user/missing/"):
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer wtServer.Close()
+
+	rioServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"talentLoadout":{"loadout_text":"CcE_FROM_RAIDERIO"}}`))
+	}))
+	defer rioServer.Close()
+
+	resolver := NewTalentResolver(wtServer.Client(), rioServer.URL, "", "")
+	client := NewClient(wtServer.URL, 5*time.Second, store, resolver)
+
+	// 1. Private fetch succeeds, preserves cookie across 302 redirect, populates SQLite cache.
+	resp, err := client.FetchUser(context.Background(), "gooduser", secretCookie)
+	if err != nil {
+		t.Fatalf("FetchUser gooduser: %v", err)
+	}
+	if len(resp.Characters) != 1 || resp.Characters[0].TalentLoadoutCode != "" {
+		t.Fatalf("unexpected char before fallback: %+v", resp.Characters)
+	}
+
+	// 2. Missing talent automatically resolved from Raider.IO.
+	if err := client.ResolveMissingTalents(context.Background(), &resp.Characters[0]); err != nil {
+		t.Fatalf("ResolveMissingTalents: %v", err)
+	}
+	if resp.Characters[0].TalentLoadoutCode != "CcE_FROM_RAIDERIO" || resp.Characters[0].TalentSource != "raiderio" {
+		t.Fatalf("unexpected resolved talents: %q (%s)", resp.Characters[0].TalentLoadoutCode, resp.Characters[0].TalentSource)
+	}
+
+	// 3. Second client instance reads cached static/item blobs from SQLite without hitting upstream again.
+	client2 := NewClient(wtServer.URL, 5*time.Second, store, resolver)
+	if _, err := client2.FetchUser(context.Background(), "gooduser", secretCookie); err != nil {
+		t.Fatalf("second FetchUser: %v", err)
+	}
+	if staticHits.Load() != 1 || itemHits.Load() != 1 {
+		t.Fatalf("expected SQLite cache hit (1 upstream fetch each), got static=%d item=%d", staticHits.Load(), itemHits.Load())
+	}
+
+	// 4. Forbidden error never leaks session cookie.
+	_, err = client.FetchUser(context.Background(), "forbidden", secretCookie)
+	if !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("expected ErrAuthForbidden, got %v", err)
+	}
+	if strings.Contains(err.Error(), secretCookie) {
+		t.Fatalf("error leaked session cookie!")
+	}
+
+	// 5. Not found error.
+	_, err = client.FetchUser(context.Background(), "missing", "")
+	if !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("expected ErrUserNotFound, got %v", err)
+	}
+}
+

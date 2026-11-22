@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Go build outputs
+backend/bin/
+backend/wowthing-simc
+*.test
+coverage.out
+
+# Local database & temp files
+data/
+*.db
+*.db-wal
+*.db-shm
+tmp/
+
+# Secrets & local env
+.env
+.env.local
+*.local
+
+# IDE / OS
+.DS_Store
+.vscode/
+.idea/
+

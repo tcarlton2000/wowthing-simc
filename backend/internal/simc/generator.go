@@ -1,0 +1,462 @@
+package simc
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/upgrades"
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
+)
+
+// SimSettings holds user-chosen SimulationCraft encounter and buff parameters.
+type SimSettings struct {
+	FightStyle     string  `json:"fightStyle"`     // Patchwerk, DungeonSlice, HecticAddCleave, CleaveAdd, LightMovement, HeavyMovement
+	Targets        int     `json:"targets"`        // 1..20
+	DurationSec    int     `json:"durationSec"`    // e.g. 300
+	TargetError    float64 `json:"targetError"`    // e.g. 0.2
+	Iterations     int     `json:"iterations"`     // optional override if > 0
+	Bloodlust      bool    `json:"bloodlust"`
+	ArcaneIntellect bool   `json:"arcaneIntellect"`
+	BattleShout    bool    `json:"battleShout"`
+	Fortitude      bool    `json:"fortitude"`
+	MarkOfTheWild  bool    `json:"markOfTheWild"`
+	ChaosBrand     bool    `json:"chaosBrand"`
+	MysticTouch    bool    `json:"mysticTouch"`
+	Flask          string  `json:"flask"`          // empty or simc flask name
+	Food           string  `json:"food"`           // empty or simc food name
+	AugmentRune    bool    `json:"augmentRune"`
+	Potion         string  `json:"potion"`         // empty or simc potion name
+}
+
+// DefaultSimSettings returns standard Raidbots-like Patchwerk defaults.
+func DefaultSimSettings() SimSettings {
+	return SimSettings{
+		FightStyle:      "Patchwerk",
+		Targets:         1,
+		DurationSec:     300,
+		TargetError:     0.2,
+		Bloodlust:       true,
+		ArcaneIntellect: true,
+		BattleShout:     true,
+		Fortitude:       true,
+		MarkOfTheWild:   true,
+		ChaosBrand:      true,
+		MysticTouch:     true,
+	}
+}
+
+var allowedFightStyles = map[string]bool{
+	"Patchwerk":       true,
+	"DungeonSlice":    true,
+	"HecticAddCleave": true,
+	"CleaveAdd":       true,
+	"LightMovement":   true,
+	"HeavyMovement":   true,
+	"CastingPatchwerk": true,
+}
+
+// Sanitize clamps and validates SimSettings to prevent invalid or unsafe SimC directives.
+func (s SimSettings) Sanitize() SimSettings {
+	out := s
+	if !allowedFightStyles[out.FightStyle] {
+		out.FightStyle = "Patchwerk"
+	}
+	if out.Targets < 1 {
+		out.Targets = 1
+	}
+	if out.Targets > 20 {
+		out.Targets = 20
+	}
+	if out.DurationSec < 30 {
+		out.DurationSec = 300
+	}
+	if out.DurationSec > 1200 {
+		out.DurationSec = 1200
+	}
+	if out.TargetError <= 0 || out.TargetError > 2.0 {
+		out.TargetError = 0.2
+	}
+	if out.Iterations < 0 {
+		out.Iterations = 0
+	}
+	if out.Iterations > 50000 {
+		out.Iterations = 50000
+	}
+	out.Flask = sanitizeSimcToken(out.Flask)
+	out.Food = sanitizeSimcToken(out.Food)
+	out.Potion = sanitizeSimcToken(out.Potion)
+	return out
+}
+
+// equippedSlotOrder defines the canonical SimulationCraft slot output order.
+var equippedSlotOrder = []int{
+	wowthing.SlotHead,
+	wowthing.SlotNeck,
+	wowthing.SlotShoulders,
+	wowthing.SlotBack,
+	wowthing.SlotChest,
+	wowthing.SlotWrist,
+	wowthing.SlotHands,
+	wowthing.SlotWaist,
+	wowthing.SlotLegs,
+	wowthing.SlotFeet,
+	wowthing.SlotRing1,
+	wowthing.SlotRing2,
+	wowthing.SlotTrinket1,
+	wowthing.SlotTrinket2,
+	wowthing.SlotMainHand,
+	wowthing.SlotOffHand,
+}
+
+// GenerateRawRaidbotsSimc builds a Raidbots Top Gear-compatible `.simc` export at raw current item levels (AC-003).
+// Never mutates item levels for gold-only or all-currency upgrade modes.
+func GenerateRawRaidbotsSimc(char wowthing.CharacterProfile) string {
+	var b strings.Builder
+
+	writeHeader(&b, char)
+	b.WriteString("\n")
+
+	for _, slot := range equippedSlotOrder {
+		it, ok := char.EquippedItems[slot]
+		if !ok || it.ItemID <= 0 {
+			continue
+		}
+		slotKey := wowthing.SlotName(slot)
+		if slotKey == "" {
+			continue
+		}
+		b.WriteString(formatItemLine(slotKey, it.ItemID, it.Name, it.BonusIDs, it.EnchantmentIDs, it.GemIDs, it.CraftedStats, it.Context, 0))
+		b.WriteString("\n")
+	}
+
+	if len(char.BagItems) > 0 {
+		b.WriteString("\n### Gear from Bags\n#\n")
+		bags := append([]wowthing.GearItem(nil), char.BagItems...)
+		sort.Slice(bags, func(i, j int) bool {
+			if bags[i].InventoryType != bags[j].InventoryType {
+				return bags[i].InventoryType < bags[j].InventoryType
+			}
+			if bags[i].ItemLevel != bags[j].ItemLevel {
+				return bags[i].ItemLevel > bags[j].ItemLevel
+			}
+			return bags[i].ItemID < bags[j].ItemID
+		})
+
+		for _, it := range bags {
+			slotKey := wowthing.SimcSlotForInventoryType(it.InventoryType)
+			if slotKey == "" || it.ItemID <= 0 {
+				continue
+			}
+			b.WriteString(fmt.Sprintf("# %s (%d)\n", sanitizeComment(it.Name), it.ItemLevel))
+			b.WriteString("# ")
+			b.WriteString(formatItemLine(slotKey, it.ItemID, it.Name, it.BonusIDs, it.EnchantmentIDs, it.GemIDs, it.CraftedStats, it.Context, 0))
+			b.WriteString("\n#\n")
+		}
+	}
+
+	return b.String()
+}
+
+// GenerateWinningSimc builds a standalone `.simc` string representing a winning upgraded loadout.
+func GenerateWinningSimc(char wowthing.CharacterProfile, loadout map[int]upgrades.UpgradedItem) string {
+	var b strings.Builder
+	writeHeader(&b, char)
+	b.WriteString("\n")
+
+	for _, slot := range equippedSlotOrder {
+		u, ok := loadout[slot]
+		if !ok || u.BaseItem.ItemID <= 0 {
+			continue
+		}
+		slotKey := wowthing.SlotName(slot)
+		if slotKey == "" {
+			continue
+		}
+		b.WriteString(formatUpgradedItemLine(slotKey, u))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// GenerateProfilesetSimc generates the input file for a local SimulationCraft batch run:
+// baseline character (currently equipped) + one profileset per candidate loadout.
+func GenerateProfilesetSimc(
+	char wowthing.CharacterProfile,
+	settings SimSettings,
+	candidates []CandidateLoadout,
+	threads int,
+	targetError float64,
+	iterations int,
+	jsonOutputPath string,
+) string {
+	s := settings.Sanitize()
+	var b strings.Builder
+
+	b.WriteString(fmt.Sprintf("fight_style=%s\n", s.FightStyle))
+	b.WriteString(fmt.Sprintf("desired_targets=%d\n", s.Targets))
+	b.WriteString(fmt.Sprintf("max_time=%d\n", s.DurationSec))
+	if threads > 0 {
+		b.WriteString(fmt.Sprintf("threads=%d\n", threads))
+	}
+	if iterations > 0 {
+		b.WriteString(fmt.Sprintf("iterations=%d\n", iterations))
+	} else {
+		if targetError <= 0 {
+			targetError = s.TargetError
+		}
+		b.WriteString(fmt.Sprintf("target_error=%.3f\n", targetError))
+	}
+	b.WriteString("process_priority=below_normal\n")
+	b.WriteString("profileset_metric=dps\n")
+	b.WriteString("single_actor_batch=1\n")
+	b.WriteString("report_details=0\n")
+	b.WriteString(fmt.Sprintf("json2=%s\n", jsonOutputPath))
+
+	// Raid buffs
+	b.WriteString(fmt.Sprintf("override.bloodlust=%d\n", boolInt(s.Bloodlust)))
+	b.WriteString(fmt.Sprintf("override.arcane_intellect=%d\n", boolInt(s.ArcaneIntellect)))
+	b.WriteString(fmt.Sprintf("override.battle_shout=%d\n", boolInt(s.BattleShout)))
+	b.WriteString(fmt.Sprintf("override.power_word_fortitude=%d\n", boolInt(s.Fortitude)))
+	b.WriteString(fmt.Sprintf("override.mark_of_the_wild=%d\n", boolInt(s.MarkOfTheWild)))
+	b.WriteString(fmt.Sprintf("override.chaos_brand=%d\n", boolInt(s.ChaosBrand)))
+	b.WriteString(fmt.Sprintf("override.mystic_touch=%d\n", boolInt(s.MysticTouch)))
+
+	b.WriteString("\n")
+	writeHeader(&b, char)
+
+	if s.Flask != "" {
+		b.WriteString(fmt.Sprintf("flask=%s\n", s.Flask))
+	}
+	if s.Food != "" {
+		b.WriteString(fmt.Sprintf("food=%s\n", s.Food))
+	}
+	if s.AugmentRune {
+		b.WriteString("augmentation=crystallized\n")
+	}
+	if s.Potion != "" {
+		b.WriteString(fmt.Sprintf("potion=%s\n", s.Potion))
+	}
+
+	b.WriteString("\n")
+	for _, slot := range equippedSlotOrder {
+		it, ok := char.EquippedItems[slot]
+		if !ok || it.ItemID <= 0 {
+			continue
+		}
+		slotKey := wowthing.SlotName(slot)
+		if slotKey == "" {
+			continue
+		}
+		b.WriteString(formatItemLine(slotKey, it.ItemID, it.Name, it.BonusIDs, it.EnchantmentIDs, it.GemIDs, it.CraftedStats, it.Context, 0))
+		b.WriteString("\n")
+	}
+
+	b.WriteString("\n### Candidate Profilesets\n")
+	for _, cand := range candidates {
+		for _, slot := range equippedSlotOrder {
+			slotKey := wowthing.SlotName(slot)
+			if slotKey == "" {
+				continue
+			}
+			u, hasCand := cand.Slots[slot]
+			eq, hasEq := char.EquippedItems[slot]
+
+			if !hasCand {
+				// If baseline had an off-hand and candidate switched to 2H, explicitly clear off_hand.
+				if hasEq && slot == wowthing.SlotOffHand {
+					b.WriteString(fmt.Sprintf("profileset.\"%s\"+=off_hand=\n", cand.ID))
+				}
+				continue
+			}
+
+			// Emit override only if slot changed item or upgrade rank vs baseline.
+			if hasEq && eq.InstanceID == u.BaseItem.InstanceID &&
+				(u.BaseItem.Upgrade == nil || u.TargetRank == u.BaseItem.Upgrade.CurrentRank) &&
+				u.TargetItemLvl == eq.ItemLevel {
+				continue
+			}
+			b.WriteString(fmt.Sprintf("profileset.\"%s\"+=%s\n", cand.ID, formatUpgradedItemLine(slotKey, u)))
+		}
+	}
+
+	return b.String()
+}
+
+func writeHeader(b *strings.Builder, char wowthing.CharacterProfile) {
+	classSlug := sanitizeSimcToken(char.ClassSlug)
+	if classSlug == "" {
+		classSlug = "warrior"
+	}
+	raceSlug := sanitizeSimcToken(char.RaceSlug)
+	if raceSlug == "" {
+		raceSlug = "human"
+	}
+	specSlug := sanitizeSimcToken(char.SpecSlug)
+	if specSlug == "" {
+		specSlug = "arms"
+	}
+	region := sanitizeSimcToken(char.Region)
+	if region == "" {
+		region = "us"
+	}
+	server := sanitizeSimcToken(char.RealmSlug)
+	if server == "" {
+		server = "illidan"
+	}
+	role := sanitizeSimcToken(char.Role)
+	if role == "" {
+		role = "attack"
+	}
+	level := char.Level
+	if level <= 0 {
+		level = 90
+	}
+
+	b.WriteString(fmt.Sprintf("# Generated by wowthing-simc for %s-%s (%s)\n",
+		sanitizeComment(char.Name), sanitizeComment(char.RealmName), strings.ToUpper(region)))
+	b.WriteString(fmt.Sprintf("%s=\"%s\"\n", classSlug, sanitizeQuotedName(char.Name)))
+	b.WriteString(fmt.Sprintf("level=%d\n", level))
+	b.WriteString(fmt.Sprintf("race=%s\n", raceSlug))
+	b.WriteString(fmt.Sprintf("region=%s\n", region))
+	b.WriteString(fmt.Sprintf("server=%s\n", server))
+	b.WriteString(fmt.Sprintf("role=%s\n", role))
+	b.WriteString(fmt.Sprintf("spec=%s\n", specSlug))
+	if char.FallbackClassTalents != "" || char.FallbackSpecTalents != "" || char.FallbackHeroTalents != "" {
+		if char.FallbackClassTalents != "" {
+			b.WriteString(fmt.Sprintf("class_talents=%s\n", sanitizeTalentEntries(char.FallbackClassTalents)))
+		}
+		if char.FallbackSpecTalents != "" {
+			b.WriteString(fmt.Sprintf("spec_talents=%s\n", sanitizeTalentEntries(char.FallbackSpecTalents)))
+		}
+		if char.FallbackHeroTalents != "" {
+			b.WriteString(fmt.Sprintf("hero_talents=%s\n", sanitizeTalentEntries(char.FallbackHeroTalents)))
+		}
+	} else if char.TalentLoadoutCode != "" {
+		b.WriteString(fmt.Sprintf("talents=%s\n", sanitizeSimcToken(char.TalentLoadoutCode)))
+	}
+}
+
+func formatUpgradedItemLine(slotKey string, u upgrades.UpgradedItem) string {
+	// If the track's bonus ID array wasn't available to bump ilvl via bonus_id, explicitly set ilevel=.
+	explicitIlvl := 0
+	if u.TargetItemLvl > u.BaseItem.ItemLevel &&
+		(u.BaseItem.Upgrade == nil || len(u.BaseItem.Upgrade.TrackBonusIDs) < u.TargetRank) {
+		explicitIlvl = u.TargetItemLvl
+	}
+	return formatItemLine(
+		slotKey,
+		u.BaseItem.ItemID,
+		u.BaseItem.Name,
+		u.TargetBonusIDs,
+		u.BaseItem.EnchantmentIDs,
+		u.BaseItem.GemIDs,
+		u.BaseItem.CraftedStats,
+		u.BaseItem.Context,
+		explicitIlvl,
+	)
+}
+
+func formatItemLine(
+	slotKey string,
+	itemID int,
+	name string,
+	bonusIDs, enchantIDs, gemIDs, craftedStats []int,
+	contextVal, explicitIlvl int,
+) string {
+	parts := []string{
+		fmt.Sprintf("%s=,id=%d", slotKey, itemID),
+	}
+	if len(enchantIDs) > 0 && enchantIDs[0] > 0 {
+		parts = append(parts, fmt.Sprintf("enchant_id=%d", enchantIDs[0]))
+	}
+	if len(gemIDs) > 0 {
+		validGems := filterPositive(gemIDs)
+		if len(validGems) > 0 {
+			parts = append(parts, "gem_id="+joinInts(validGems, "/"))
+		}
+	}
+	if len(bonusIDs) > 0 {
+		validBonus := filterPositive(bonusIDs)
+		if len(validBonus) > 0 {
+			parts = append(parts, "bonus_id="+joinInts(validBonus, "/"))
+		}
+	}
+	if len(craftedStats) > 0 {
+		validStats := filterPositive(craftedStats)
+		if len(validStats) > 0 {
+			parts = append(parts, "crafted_stats="+joinInts(validStats, "/"))
+		}
+	}
+	if contextVal > 0 {
+		parts = append(parts, fmt.Sprintf("context=%d", contextVal))
+	}
+	if explicitIlvl > 0 {
+		parts = append(parts, fmt.Sprintf("ilevel=%d", explicitIlvl))
+	}
+	_ = name
+	return strings.Join(parts, ",")
+}
+
+func filterPositive(in []int) []int {
+	out := make([]int, 0, len(in))
+	for _, v := range in {
+		if v > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func joinInts(in []int, sep string) string {
+	parts := make([]string, len(in))
+	for i, v := range in {
+		parts[i] = strconv.Itoa(v)
+	}
+	return strings.Join(parts, sep)
+}
+
+func sanitizeComment(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return strings.TrimSpace(s)
+}
+
+func sanitizeQuotedName(s string) string {
+	s = sanitizeComment(s)
+	s = strings.ReplaceAll(s, "\"", "")
+	if s == "" {
+		return "Character"
+	}
+	return s
+}
+
+func sanitizeSimcToken(s string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '_' || r == '-' || r == '+' || r == '/' || r == '=' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func sanitizeTalentEntries(s string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if (r >= '0' && r <= '9') || r == ':' || r == '/' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+

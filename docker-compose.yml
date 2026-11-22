@@ -1,0 +1,27 @@
+services:
+  wowthing-simc:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wowthing-simc
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      LISTEN_ADDR: "0.0.0.0:8080"
+      DB_PATH: "/data/wowthing-simc.db"
+      STATIC_DIR: "/srv/static"
+      SIMC_BIN: "/app/SimulationCraft/simc"
+      SIMC_THREADS: "${SIMC_THREADS:-}"
+      SIMC_TIMEOUT_SECONDS: "${SIMC_TIMEOUT_SECONDS:-1200}"
+      MAX_COMBINATIONS: "${MAX_COMBINATIONS:-250}"
+      # Optional Blizzard Battle.net OAuth credentials for secondary talent fallback
+      # (Raider.IO public API is used automatically first with no credentials required)
+      BNET_CLIENT_ID: "${BNET_CLIENT_ID:-}"
+      BNET_CLIENT_SECRET: "${BNET_CLIENT_SECRET:-}"
+    volumes:
+      - wowthing-simc-data:/data
+    restart: unless-stopped
+
+volumes:
+  wowthing-simc-data:
+
