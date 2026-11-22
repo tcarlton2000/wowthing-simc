@@ -491,3 +491,184 @@ exit 0
 	}
 }
 
+func TestRegression_BrewmasterPrimaryStatWeapons_2HvsDWScore_UniqueRings(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+
+	// Reproduces Ninjanda Brewmaster Monk (specID=268, Agility):
+	// - Logged out wearing Mistweaver Intellect weapons (Bonedust Pestle + Soulsinger's Horn)
+	// - Bags contain Intellect 1H (Runic Moonbrand), Agility 2H (Organ Piercer's Briarspear),
+	//   AND duplicate copies of non-crafted Preyhunter's Band (275526).
+	char := wowthing.CharacterProfile{
+		ID: 99, Name: "Ninjanda", RealmName: "Thunderhorn", RealmSlug: "thunderhorn", Region: "us",
+		Level: 90, ClassID: 10, ClassSlug: "monk", RaceSlug: "void_elf",
+		ActiveSpecID: 268, SpecName: "Brewmaster", SpecSlug: "brewmaster", Role: "tank",
+		EquippedItemLevel: 295, Gold: 5000,
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotRing1: {
+				InstanceID: "eq-11", Source: "equipped", Slot: wowthing.SlotRing1,
+				ItemID: 275526, Name: "Preyhunter's Band", ItemLevel: 305,
+				InventoryType: wowthing.InvFinger, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+			},
+			wowthing.SlotRing2: {
+				InstanceID: "eq-12", Source: "equipped", Slot: wowthing.SlotRing2,
+				ItemID: 279010, Name: "Ula'tek's Bind", ItemLevel: 292,
+				InventoryType: wowthing.InvFinger, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+			},
+			wowthing.SlotMainHand: {
+				InstanceID: "eq-16", Source: "equipped", Slot: wowthing.SlotMainHand,
+				ItemID: 272270, Name: "Bonedust Pestle", ItemLevel: 295,
+				InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: Weapon1HMace,
+				PrimaryStat: PrimaryStatIntellect,
+			},
+			wowthing.SlotOffHand: {
+				InstanceID: "eq-17", Source: "equipped", Slot: wowthing.SlotOffHand,
+				ItemID: 272275, Name: "Soulsinger's Horn", ItemLevel: 295,
+				InventoryType: wowthing.InvHeldInOffHand, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+				PrimaryStat: PrimaryStatIntellect,
+			},
+		},
+		BagItems: []wowthing.GearItem{
+			{
+				InstanceID: "bag-runic", Source: "bag", Slot: 1,
+				ItemID: 277880, Name: "Runic Moonbrand", ItemLevel: 292,
+				InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: Weapon1HAxe,
+				PrimaryStat: PrimaryStatIntellect,
+				BonusIDs:    []int{champBonuses[0]},
+				Upgrade:     &wowthing.UpgradeInfo{TrackID: 973, TrackName: "Champion", CurrentRank: 1, MaxRank: 6, BonusID: champBonuses[0], TrackBonusIDs: champBonuses, CurrentSeason: true},
+			},
+			{
+				InstanceID: "bag-briarspear", Source: "bag", Slot: 2,
+				ItemID: 249669, Name: "Organ Piercer's Briarspear", ItemLevel: 285,
+				InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: WeaponPolearm,
+				PrimaryStat: PrimaryStatAgility,
+			},
+			{
+				InstanceID: "bag-band-dup", Source: "bag", Slot: 3,
+				ItemID: 275526, Name: "Preyhunter's Band", ItemLevel: 292,
+				InventoryType: wowthing.InvFinger, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+				BonusIDs: []int{champBonuses[0]},
+				Upgrade:  &wowthing.UpgradeInfo{TrackID: 973, TrackName: "Champion", CurrentRank: 1, MaxRank: 6, BonusID: champBonuses[0], TrackBonusIDs: champBonuses, CurrentSeason: true},
+			},
+			{
+				InstanceID: "bag-int-trinket", Source: "bag", Slot: 4,
+				ItemID: 290001, Name: "Pure Intellect Trinket", ItemLevel: 305,
+				InventoryType: wowthing.InvTrinket, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+				PrimaryStat: PrimaryStatIntellect,
+			},
+		},
+		Currencies: map[int]wowthing.CurrencyBalance{},
+	}
+
+	gen := GenerateLegalLoadouts(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeGoldOnly,
+		MaxCombinations: 50,
+	})
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected legal loadouts for Brewmaster Monk")
+	}
+	for _, cand := range gen.Candidates {
+		// Must choose Agility Briarspear and NEVER Intellect Bonedust Pestle / Runic Moonbrand.
+		mh := cand.Slots[wowthing.SlotMainHand]
+		if mh.BaseItem.ItemID != 249669 {
+			t.Fatalf("expected Agility 2H Organ Piercer's Briarspear (249669), got %s (%d)", mh.BaseItem.Name, mh.BaseItem.ItemID)
+		}
+		if _, hasOH := cand.Slots[wowthing.SlotOffHand]; hasOH {
+			t.Fatalf("expected empty off_hand with 2H Polearm")
+		}
+		// Must NEVER equip two Preyhunter's Bands simultaneously.
+		r1 := cand.Slots[wowthing.SlotRing1]
+		r2 := cand.Slots[wowthing.SlotRing2]
+		if r1.BaseItem.ItemID == 275526 && r2.BaseItem.ItemID == 275526 {
+			t.Fatalf("illegal duplicate Unique-Equipped Preyhunter's Band in finger1 and finger2")
+		}
+		// Must skip pure Intellect bag trinkets for Agility spec.
+		for _, u := range cand.Slots {
+			if u.BaseItem.ItemID == 290001 {
+				t.Fatalf("pure Intellect bag trinket should be filtered for Agility Brewmaster")
+			}
+		}
+	}
+
+	// Verify Stage 0 WeaponComboKey scoring: when a character has BOTH Agility 2H and two Agility 1Hs,
+	// 2H with higher Stage 0 DPS delta (+12000) must beat 1H+1H (+4000) without double-counting!
+	char.BagItems = append(char.BagItems,
+		wowthing.GearItem{
+			InstanceID: "bag-agi-1h-a", Source: "bag", Slot: 5,
+			ItemID: 280001, Name: "Agility Fist A", ItemLevel: 295,
+			InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponFist,
+			PrimaryStat: PrimaryStatAgility,
+		},
+		wowthing.GearItem{
+			InstanceID: "bag-agi-1h-b", Source: "bag", Slot: 6,
+			ItemID: 280002, Name: "Agility Fist B", ItemLevel: 295,
+			InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponFist,
+			PrimaryStat: PrimaryStatAgility,
+		},
+	)
+	screenCands, candToKey := BuildSingleSlotScreenCandidates(char, rules, OptimizeOptions{Mode: upgrades.ModeExisting})
+	saw2HKey := false
+	sawDWKey := false
+	scores := map[string]float64{}
+	for _, sc := range screenCands {
+		key := candToKey[sc.ID]
+		if strings.HasPrefix(key, "w:bag-briarspear@") {
+			saw2HKey = true
+			scores[key] = 12000.0
+		} else if strings.HasPrefix(key, "w:bag-agi-1h-") {
+			sawDWKey = true
+			scores[key] = 4000.0
+		}
+	}
+	if !saw2HKey || !sawDWKey {
+		t.Fatalf("expected Stage 0 to screen both 2H and DW weapon combos (saw2H=%v sawDW=%v)", saw2HKey, sawDWKey)
+	}
+	scoredGen := GenerateLegalLoadoutsWithScores(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 1,
+	}, scores)
+	if len(scoredGen.Candidates) != 1 || scoredGen.Candidates[0].Slots[wowthing.SlotMainHand].BaseItem.ItemID != 249669 {
+		t.Fatalf("expected 2H Briarspear (+12000 delta) to beat DW (+4000 delta), got %+v", scoredGen.Candidates)
+	}
+
+	// Verify Stage0ReferenceCharacter substitutes a legal on-spec 2H weapon when an Arms Warrior
+	// is logged out wearing an illegal 1H weapon (so Stage 0 doesn't score necks/rings on a crippled weapon!).
+	armsChar := sampleCharacter()
+	armsChar.EquippedItems[wowthing.SlotMainHand] = wowthing.GearItem{
+		InstanceID: "eq-1h", Source: "equipped", Slot: wowthing.SlotMainHand,
+		ItemID: 272267, Name: "Unconfined Labrys", ItemLevel: 292,
+		InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: Weapon1HAxe,
+		PrimaryStat: PrimaryStatStrength,
+	}
+	armsChar.BagItems = append(armsChar.BagItems, wowthing.GearItem{
+		InstanceID: "bag-2h", Source: "bag", Slot: 10,
+		ItemID: 272274, Name: "Realm Splitter", ItemLevel: 292,
+		InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: Weapon2HAxe,
+		PrimaryStat: PrimaryStatStrength,
+	})
+	refChar := Stage0ReferenceCharacter(armsChar, rules, OptimizeOptions{Mode: upgrades.ModeGoldOnly})
+	if refChar.EquippedItems[wowthing.SlotMainHand].ItemID != 272274 {
+		t.Fatalf("expected Stage0ReferenceCharacter to substitute legal 2H Realm Splitter (272274), got %+v", refChar.EquippedItems[wowthing.SlotMainHand])
+	}
+
+	// Verify Raidbots-matching DungeonSlice defaults and Midnight expansion options.
+	ds := SimSettings{FightStyle: "DungeonSlice", Targets: 5, DurationSec: 0}.Sanitize()
+	if ds.Targets != 1 || ds.DurationSec != 360 {
+		t.Fatalf("expected DungeonSlice to sanitize to targets=1 duration=360, got targets=%d duration=%d", ds.Targets, ds.DurationSec)
+	}
+	simcText := GenerateProfilesetSimc(armsChar, ds, nil, 4, 0.2, 0, "/tmp/out.json")
+	for _, want := range []string{
+		"fight_style=DungeonSlice",
+		"desired_targets=1",
+		"max_time=360",
+		"optimize_expressions=1",
+		"midnight.crucible_of_erratic_energies_violence=1",
+		"midnight.crucible_of_erratic_energies_sustenance=1",
+		"midnight.crucible_of_erratic_energies_predation=1",
+	} {
+		if !strings.Contains(simcText, want) {
+			t.Fatalf("expected Raidbots-matching option %q in generated simc", want)
+		}
+	}
+}
+

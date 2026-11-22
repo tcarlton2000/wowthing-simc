@@ -188,3 +188,51 @@ func TestAllCurrencyMode_SharedBudgetAndUpConversionAndWarbandDiscount(t *testin
 	}
 }
 
+func TestRegression_StalePreSquishHighWaterAndPriorSeasonItemsBlocked(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+
+	// Reproduces Zorajini:
+	// 1. wowthing.org still has pre-squish The War Within HighestItemLevel (e.g. 639) because wowthing
+	//    uses Math.Max() on upload and never resets HighestItemLevel across expansions!
+	// 2. Character has both Midnight S2 Hero 1/6 (305) AND Midnight S1 Hero 1/6 (259, CurrentSeason=false).
+	heroS2 := makeHeroItem("eq-1", wowthing.SlotHead, wowthing.InvHead, 1, 305)
+	heroS1 := makeHeroItem("eq-11", wowthing.SlotRing1, wowthing.InvFinger, 1, 259)
+	heroS1.Upgrade.CurrentSeason = false
+
+	char := wowthing.CharacterProfile{
+		Gold: 5000,
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead:  heroS2,
+			wowthing.SlotRing1: heroS1,
+		},
+		HighestItemLevel: map[int]int{
+			wowthing.RedundancyHead:   639, // stale pre-squish TWW watermark!
+			wowthing.RedundancyFinger: 639,
+		},
+	}
+
+	stale, maxVal := HasStalePreSquishHighWater(char)
+	if !stale || maxVal != 639 {
+		t.Fatalf("expected HasStalePreSquishHighWater to detect 639, got stale=%v max=%d", stale, maxVal)
+	}
+
+	hw := ResolveSlotHighWater(char)
+	// Must ignore stale 639 and infer Head=305 from owned gear (NOT 639 -> 321!).
+	if hw[wowthing.RedundancyHead] != 305 {
+		t.Fatalf("expected inferred head high-water 305 (ignoring stale 639), got %d", hw[wowthing.RedundancyHead])
+	}
+
+	// Gold-only mode must NOT upgrade 305 Hero 1/6 to 321 (6/6) when highest owned head is 305!
+	s2Cands := CandidateUpgrades(heroS2, ModeGoldOnly, rules, hw, char)
+	if len(s2Cands) != 1 || s2Cands[0].TargetItemLvl != 305 {
+		t.Fatalf("expected no 0-crest upgrades above owned 305 head, got %+v", s2Cands)
+	}
+
+	// Prior-season (Midnight S1) items must NEVER be upgraded in either gold-only or all-currency mode!
+	s1CandsGold := CandidateUpgrades(heroS1, ModeGoldOnly, rules, hw, char)
+	s1CandsAll := CandidateUpgrades(heroS1, ModeAllCurrency, rules, hw, char)
+	if len(s1CandsGold) != 1 || len(s1CandsAll) != 1 {
+		t.Fatalf("expected prior-season S1 item to have 0 upgrade variants, got gold=%d all=%d", len(s1CandsGold), len(s1CandsAll))
+	}
+}
+

@@ -53,6 +53,46 @@ func VariantKey(u upgrades.UpgradedItem) string {
 	return fmt.Sprintf("%s@%d", u.BaseItem.InstanceID, u.TargetRank)
 }
 
+// WeaponComboKey uniquely identifies a complete weapon setup (2H, MH+OH, or DW 1H+1H) for Stage 0 scoring.
+func WeaponComboKey(m map[int]upgrades.UpgradedItem) string {
+	mh, hasMH := m[wowthing.SlotMainHand]
+	oh, hasOH := m[wowthing.SlotOffHand]
+	if hasMH && hasOH {
+		return "w:" + VariantKey(mh) + "+" + VariantKey(oh)
+	}
+	if hasMH {
+		return "w:" + VariantKey(mh)
+	}
+	if hasOH {
+		return "w:+" + VariantKey(oh)
+	}
+	return "w:"
+}
+
+// isRingUniqueEquipped returns true for non-crafted retail WoW rings that cannot be dual-equipped
+// with an identical ItemID (unless the character already has two copies equipped in-game).
+func isRingUniqueEquipped(it wowthing.GearItem, eq1, eq2 wowthing.GearItem) bool {
+	if it.Unique == 1 {
+		return true
+	}
+	if it.CraftedQuality > 0 || len(it.CraftedStats) > 0 {
+		return false
+	}
+	if eq1.ItemID == it.ItemID && eq2.ItemID == it.ItemID && eq1.InstanceID != "" && eq1.InstanceID != eq2.InstanceID {
+		return false
+	}
+	return true
+}
+
+// isBagItemSpecCompatible filters out bag trinkets whose primary stat strictly excludes the active spec
+// (e.g., pure Intellect healer/caster trinkets on an Agility Brewmaster).
+func isBagItemSpecCompatible(it wowthing.GearItem, specID int) bool {
+	if it.InventoryType == wowthing.InvTrinket && !IsPrimaryStatCompatible(it.PrimaryStat, specID) {
+		return false
+	}
+	return true
+}
+
 // isBagItemViable skips obviously obsolete legacy/old-expansion items in bags (e.g. ilvl 50-150
 // artifacts/legendaries/timewalking gear on a level-90 Midnight character) which can never beat
 // current-expansion gear and frequently trigger upstream SimulationCraft crashes.
@@ -99,7 +139,7 @@ func EstimateRawSearchSpace(char wowthing.CharacterProfile, rules upgrades.Seaso
 		}
 	}
 	for _, it := range char.BagItems {
-		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) {
+		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) || !isBagItemSpecCompatible(it, char.ActiveSpecID) {
 			continue
 		}
 		n := len(upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char))
@@ -142,6 +182,70 @@ func EstimateRawSearchSpace(char wowthing.CharacterProfile, rules upgrades.Seaso
 	return space
 }
 
+// Stage0ReferenceCharacter returns a copy of char suitable for Stage 0 per-slot screening.
+// If the character's currently equipped main-hand weapon is illegal or primary-stat-mismatched
+// for ActiveSpecID (e.g., an Arms Warrior logged out with a 1H Prot axe, or a Brewmaster Monk
+// wearing Mistweaver Intellect weapons), it substitutes the highest-ilvl legal spec weapon from
+// bags so Stage 0 measures accurate spec stat weights instead of crippled-weapon stat weights.
+func Stage0ReferenceCharacter(char wowthing.CharacterProfile, rules upgrades.SeasonRules, opts OptimizeOptions) wowthing.CharacterProfile {
+	mh, hasMH := char.EquippedItems[wowthing.SlotMainHand]
+	oh, hasOH := char.EquippedItems[wowthing.SlotOffHand]
+	mhOK := hasMH && ClassifyWeapon(mh, char.ActiveSpecID) != "" && IsPrimaryStatCompatible(mh.PrimaryStat, char.ActiveSpecID)
+	ohOK := !hasOH || (ClassifyWeapon(oh, char.ActiveSpecID) != "" && IsPrimaryStatCompatible(oh.PrimaryStat, char.ActiveSpecID))
+	if mhOK && ohOK {
+		return char
+	}
+
+	slotHW := upgrades.ResolveSlotHighWater(char)
+	var weaponVariants []upgrades.UpgradedItem
+	for _, slot := range equippedSlotOrder {
+		if it, ok := char.EquippedItems[slot]; ok && it.ItemID > 0 && isWeaponInvType(it.InventoryType) {
+			if ClassifyWeapon(it, char.ActiveSpecID) != "" {
+				weaponVariants = append(weaponVariants, upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char)...)
+			}
+		}
+	}
+	for _, it := range char.BagItems {
+		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !isBagItemViable(it, char, rules) || !isWeaponInvType(it.InventoryType) {
+			continue
+		}
+		if ClassifyWeapon(it, char.ActiveSpecID) != "" {
+			weaponVariants = append(weaponVariants, upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char)...)
+		}
+	}
+	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
+	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
+	combos := buildWeaponCombinations(cleanWeapons, char, nil, 12)
+	if len(combos) == 0 {
+		return char
+	}
+	sort.SliceStable(combos, func(i, j int) bool {
+		return weaponComboScore(combos[i]) > weaponComboScore(combos[j])
+	})
+	best := combos[0]
+	// Only substitute if the best weapon combo is actually primary-stat compatible.
+	bestMH, ok := best[wowthing.SlotMainHand]
+	if !ok || !IsPrimaryStatCompatible(bestMH.BaseItem.PrimaryStat, char.ActiveSpecID) {
+		return char
+	}
+
+	ref := char
+	ref.EquippedItems = make(map[int]wowthing.GearItem, len(char.EquippedItems))
+	for s, it := range char.EquippedItems {
+		if s == wowthing.SlotMainHand || s == wowthing.SlotOffHand {
+			continue
+		}
+		ref.EquippedItems[s] = it
+	}
+	for s, u := range best {
+		it := u.BaseItem
+		it.ItemLevel = u.TargetItemLvl
+		it.BonusIDs = append([]int(nil), u.TargetBonusIDs...)
+		ref.EquippedItems[s] = it
+	}
+	return ref
+}
+
 // BuildSingleSlotScreenCandidates generates one fast screening profileset per individual item/upgrade
 // variant (swapping only that item's slot relative to currently equipped gear). This lets Stage 0
 // measure real DPS per candidate in seconds before building cross-slot combinations.
@@ -173,7 +277,7 @@ func BuildSingleSlotScreenCandidates(
 		}
 	}
 	for _, it := range char.BagItems {
-		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) {
+		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) || !isBagItemSpecCompatible(it, char.ActiveSpecID) {
 			continue
 		}
 		allItems = append(allItems, it)
@@ -182,12 +286,38 @@ func BuildSingleSlotScreenCandidates(
 	var screenCands []CandidateLoadout
 	candToVariant := make(map[string]string)
 	seenVariant := make(map[string]bool)
+	var weaponVariants []upgrades.UpgradedItem
+
+	// For bag rings and trinkets, screen against whichever currently equipped slot has the lower ilvl
+	// so every bag ring/trinket is scored on a consistent baseline.
+	bagRingSlot := wowthing.SlotRing1
+	if eq1, ok1 := char.EquippedItems[wowthing.SlotRing1]; ok1 {
+		if eq2, ok2 := char.EquippedItems[wowthing.SlotRing2]; ok2 && eq2.ItemLevel < eq1.ItemLevel {
+			bagRingSlot = wowthing.SlotRing2
+		}
+	}
+	bagTrinketSlot := wowthing.SlotTrinket1
+	if eq1, ok1 := char.EquippedItems[wowthing.SlotTrinket1]; ok1 {
+		if eq2, ok2 := char.EquippedItems[wowthing.SlotTrinket2]; ok2 && eq2.ItemLevel < eq1.ItemLevel {
+			bagTrinketSlot = wowthing.SlotTrinket2
+		}
+	}
 
 	for _, it := range allItems {
-		if isWeaponInvType(it.InventoryType) && ClassifyWeapon(it, char.ActiveSpecID) == "" {
+		if isWeaponInvType(it.InventoryType) {
+			if ClassifyWeapon(it, char.ActiveSpecID) != "" {
+				weaponVariants = append(weaponVariants, upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char)...)
+			}
 			continue
 		}
 		targetSlot := defaultSlotForItem(it)
+		if it.Source != "equipped" {
+			if it.InventoryType == wowthing.InvFinger {
+				targetSlot = bagRingSlot
+			} else if it.InventoryType == wowthing.InvTrinket {
+				targetSlot = bagTrinketSlot
+			}
+		}
 		if targetSlot == 0 {
 			continue
 		}
@@ -207,10 +337,6 @@ func BuildSingleSlotScreenCandidates(
 			for k, v := range baseline {
 				snap[k] = v
 			}
-			// If screening a 2H weapon on a non-Titan's-Grip spec, clear off-hand so simc accepts it cleanly.
-			if targetSlot == wowthing.SlotMainHand && ClassifyWeapon(it, char.ActiveSpecID) == "2h" && !GetSpecWeaponRules(char.ActiveSpecID).DualWield2H {
-				delete(snap, wowthing.SlotOffHand)
-			}
 			snap[targetSlot] = u
 
 			// Ensure individual variant is affordable by itself.
@@ -227,6 +353,49 @@ func BuildSingleSlotScreenCandidates(
 			})
 			candToVariant[id] = vk
 		}
+	}
+
+	// Screen complete legal weapon setups (2H, MH+OH, DW 1H+1H) together so 2H weapons and 1H+1H / MH+OH
+	// pairs are compared accurately on true DPS delta with zero double-counting.
+	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
+	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
+	baseWeaponMap := make(map[int]upgrades.UpgradedItem, 2)
+	if mh, ok := baseline[wowthing.SlotMainHand]; ok {
+		baseWeaponMap[wowthing.SlotMainHand] = mh
+	}
+	if oh, ok := baseline[wowthing.SlotOffHand]; ok {
+		baseWeaponMap[wowthing.SlotOffHand] = oh
+	}
+	baseWeaponKey := WeaponComboKey(baseWeaponMap)
+	for _, wCombo := range buildWeaponCombinations(cleanWeapons, char, nil, 24) {
+		wk := WeaponComboKey(wCombo)
+		if wk == baseWeaponKey || seenVariant[wk] {
+			continue
+		}
+		seenVariant[wk] = true
+
+		snap := make(map[int]upgrades.UpgradedItem, len(baseline))
+		for k, v := range baseline {
+			snap[k] = v
+		}
+		delete(snap, wowthing.SlotMainHand)
+		delete(snap, wowthing.SlotOffHand)
+		for s, u := range wCombo {
+			snap[s] = u
+		}
+
+		b := upgrades.CheckLoadoutBudget(snap, opts.Mode, rules, char.Gold, char.Currencies)
+		if !b.Affordable {
+			continue
+		}
+
+		id := fmt.Sprintf("s_%d", len(screenCands)+1)
+		screenCands = append(screenCands, CandidateLoadout{
+			ID:     id,
+			Slots:  snap,
+			Budget: b,
+		})
+		candToVariant[id] = wk
 	}
 
 	return screenCands, candToVariant
@@ -307,7 +476,7 @@ func GenerateLegalLoadoutsWithScores(
 		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] {
 			continue
 		}
-		if !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) {
+		if !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) || !isBagItemSpecCompatible(it, char.ActiveSpecID) {
 			continue
 		}
 		allItems = append(allItems, it)
@@ -361,13 +530,14 @@ func GenerateLegalLoadoutsWithScores(
 		groups = append(groups, choices)
 	}
 
-	// Rings (unordered pairs; align slots with currently equipped rings to avoid phantom swaps)
-	ringPool := pruneDominatedVariants(variantsByInvType[wowthing.InvFinger], false)
-	ringPool = applyPairPoolCap(ringPool,
-		char.EquippedItems[wowthing.SlotRing1], char.EquippedItems[wowthing.SlotRing2], opts.Mode, 5, variantDPS)
+	// Rings (unordered pairs; align slots with currently equipped rings to avoid phantom swaps;
+	// collapse dominated duplicate copies of Unique-Equipped rings like multiple Preyhunter's Bands)
+	eqR1 := char.EquippedItems[wowthing.SlotRing1]
+	eqR2 := char.EquippedItems[wowthing.SlotRing2]
+	ringPool := pruneRingVariants(variantsByInvType[wowthing.InvFinger], eqR1, eqR2)
+	ringPool = applyPairPoolCap(ringPool, eqR1, eqR2, opts.Mode, 5, variantDPS)
 	if ringPairs := buildUnorderedPairs(
-		wowthing.SlotRing1, wowthing.SlotRing2, ringPool,
-		char.EquippedItems[wowthing.SlotRing1], char.EquippedItems[wowthing.SlotRing2],
+		wowthing.SlotRing1, wowthing.SlotRing2, ringPool, eqR1, eqR2,
 	); len(ringPairs) > 0 {
 		choices := make([]slotChoice, 0, len(ringPairs))
 		for _, p := range ringPairs {
@@ -391,13 +561,18 @@ func GenerateLegalLoadoutsWithScores(
 		groups = append(groups, choices)
 	}
 
-	// Weapons (2H vs MH+OH / dual-wield; collapse dominated 0-crest weapon upgrades so off-hand jumps straight to max 0-crest rank!)
+	// Weapons (2H vs MH+OH / dual-wield; filter by spec PrimaryStat and score complete weapon combos
+	// via WeaponComboKey so 1H+1H/MH+OH pairs NEVER double-count vs 2H weapons!)
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
 	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
-	if wChoices := buildWeaponCombinations(cleanWeapons, char, variantDPS); len(wChoices) > 0 {
+	if wChoices := buildWeaponCombinations(cleanWeapons, char, variantDPS, 12); len(wChoices) > 0 {
 		choices := make([]slotChoice, 0, len(wChoices))
 		for _, p := range wChoices {
-			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS)})
+			choices = append(choices, slotChoice{
+				assignments: p,
+				scoreIlvl:   weaponComboScore(p),
+				scoreDPS:    weaponComboDPS(p, variantDPS),
+			})
 		}
 		groups = append(groups, choices)
 	}
@@ -701,8 +876,13 @@ func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem, eq1, eq
 			if a.BaseItem.InstanceID == b.BaseItem.InstanceID {
 				continue
 			}
-			// Unique-equipped item ID check (in retail WoW, trinkets are also unique-equipped by ItemID).
-			if a.BaseItem.ItemID == b.BaseItem.ItemID && (a.BaseItem.Unique == 1 || slot1 == wowthing.SlotTrinket1) {
+			// Unique-equipped item ID check:
+			// - Trinkets are always unique-equipped by ItemID in retail WoW.
+			// - Non-crafted rings (dungeon, raid, Prey, PvP, world) are unique-equipped by ItemID.
+			if a.BaseItem.ItemID == b.BaseItem.ItemID &&
+				(a.BaseItem.Unique == 1 ||
+					slot1 == wowthing.SlotTrinket1 ||
+					(slot1 == wowthing.SlotRing1 && isRingUniqueEquipped(a.BaseItem, eq1, eq2))) {
 				continue
 			}
 			// Preserve existing equipped slot assignment so unchanged rings/trinkets never swap slots!
@@ -720,15 +900,72 @@ func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem, eq1, eq
 	return pairs
 }
 
-func buildWeaponCombinations(pool []upgrades.UpgradedItem, char wowthing.CharacterProfile, variantDPS map[string]float64) []map[int]upgrades.UpgradedItem {
+func buildWeaponCombinations(pool []upgrades.UpgradedItem, char wowthing.CharacterProfile, variantDPS map[string]float64, maxCombos int) []map[int]upgrades.UpgradedItem {
 	if len(pool) == 0 {
 		return nil
 	}
-	rules := GetSpecWeaponRules(char.ActiveSpecID)
+	if maxCombos <= 0 {
+		maxCombos = 12
+	}
+
+	// Prefer weapons whose PrimaryStat matches the active specialization (e.g., never pair Intellect
+	// healer weapons on an Agility Brewmaster Monk when Agility weapons are available).
+	statMatched := make([]upgrades.UpgradedItem, 0, len(pool))
+	for _, u := range pool {
+		if IsPrimaryStatCompatible(u.BaseItem.PrimaryStat, char.ActiveSpecID) {
+			statMatched = append(statMatched, u)
+		}
+	}
+	combos := enumerateWeaponPairs(statMatched, char.ActiveSpecID)
+	if len(combos) == 0 {
+		// Fallback if the character owns zero on-spec weapons (e.g., logged out in off-spec gear with main weapons in bank).
+		combos = enumerateWeaponPairs(pool, char.ActiveSpecID)
+	}
+
+	// Cap weapon combinations if huge, preserving currently equipped weapons.
+	if len(combos) > maxCombos {
+		sort.SliceStable(combos, func(i, j int) bool {
+			di, dj := weaponComboDPS(combos[i], variantDPS), weaponComboDPS(combos[j], variantDPS)
+			if di != dj {
+				return di > dj
+			}
+			return weaponComboScore(combos[i]) > weaponComboScore(combos[j])
+		})
+		eqMH := char.EquippedItems[wowthing.SlotMainHand].InstanceID
+		eqOH := char.EquippedItems[wowthing.SlotOffHand].InstanceID
+		isEqWeapon := func(m map[int]upgrades.UpgradedItem) bool {
+			return m[wowthing.SlotMainHand].BaseItem.InstanceID == eqMH &&
+				m[wowthing.SlotOffHand].BaseItem.InstanceID == eqOH
+		}
+		out := make([]map[int]upgrades.UpgradedItem, 0, maxCombos)
+		hasEq := false
+		for _, c := range combos {
+			if len(out) < maxCombos {
+				out = append(out, c)
+				if isEqWeapon(c) {
+					hasEq = true
+				}
+			} else if !hasEq && isEqWeapon(c) {
+				out[len(out)-1] = c
+				hasEq = true
+				break
+			}
+		}
+		combos = out
+	}
+
+	return combos
+}
+
+func enumerateWeaponPairs(pool []upgrades.UpgradedItem, specID int) []map[int]upgrades.UpgradedItem {
+	if len(pool) == 0 {
+		return nil
+	}
+	rules := GetSpecWeaponRules(specID)
 
 	var twoHand, oneHand, mainOnly, offOnly []upgrades.UpgradedItem
 	for _, u := range pool {
-		switch ClassifyWeapon(u.BaseItem, char.ActiveSpecID) {
+		switch ClassifyWeapon(u.BaseItem, specID) {
 		case "2h":
 			twoHand = append(twoHand, u)
 		case "1h":
@@ -796,39 +1033,26 @@ func buildWeaponCombinations(pool []upgrades.UpgradedItem, char wowthing.Charact
 		}
 	}
 
-	// Cap weapon combinations if huge, preserving currently equipped weapons.
-	if len(combos) > 12 {
-		sort.SliceStable(combos, func(i, j int) bool {
-			di, dj := sumVariantDPS(combos[i], variantDPS), sumVariantDPS(combos[j], variantDPS)
-			if di != dj {
-				return di > dj
-			}
-			return weaponComboScore(combos[i]) > weaponComboScore(combos[j])
-		})
-		eqMH := char.EquippedItems[wowthing.SlotMainHand].InstanceID
-		eqOH := char.EquippedItems[wowthing.SlotOffHand].InstanceID
-		isEqWeapon := func(m map[int]upgrades.UpgradedItem) bool {
-			return m[wowthing.SlotMainHand].BaseItem.InstanceID == eqMH &&
-				m[wowthing.SlotOffHand].BaseItem.InstanceID == eqOH
-		}
-		out := make([]map[int]upgrades.UpgradedItem, 0, 12)
-		hasEq := false
-		for _, c := range combos {
-			if len(out) < 12 {
-				out = append(out, c)
-				if isEqWeapon(c) {
-					hasEq = true
-				}
-			} else if !hasEq && isEqWeapon(c) {
-				out[len(out)-1] = c
-				hasEq = true
-				break
-			}
-		}
-		combos = out
-	}
-
 	return combos
+}
+
+func weaponComboDPS(m map[int]upgrades.UpgradedItem, variantDPS map[string]float64) float64 {
+	if len(variantDPS) == 0 {
+		return 0
+	}
+	if dps, ok := variantDPS[WeaponComboKey(m)]; ok {
+		return dps
+	}
+	// Fallback if weapon combo was not directly screened in Stage 0: average slot deltas
+	// instead of summing them so 2-handers and dual-wield pairs stay on the same scale.
+	if len(m) == 0 {
+		return 0
+	}
+	total := 0.0
+	for _, u := range m {
+		total += variantDPS[VariantKey(u)]
+	}
+	return total / float64(len(m))
 }
 
 func weaponComboScore(m map[int]upgrades.UpgradedItem) int {
@@ -1020,6 +1244,26 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 			out = append(out, cand)
 		}
 	}
+	return out
+}
+
+// pruneRingVariants collapses dominated 0-crest ranks AND removes dominated duplicate ItemID copies
+// of Unique-Equipped rings while keeping crafted/dual-equipped ring pairs intact.
+func pruneRingVariants(pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem) []upgrades.UpgradedItem {
+	if len(pool) <= 1 {
+		return pool
+	}
+	var uniquePool, multiPool []upgrades.UpgradedItem
+	for _, u := range pool {
+		if isRingUniqueEquipped(u.BaseItem, eq1, eq2) {
+			uniquePool = append(uniquePool, u)
+		} else {
+			multiPool = append(multiPool, u)
+		}
+	}
+	out := make([]upgrades.UpgradedItem, 0, len(pool))
+	out = append(out, pruneDominatedVariants(uniquePool, true)...)
+	out = append(out, pruneDominatedVariants(multiPool, false)...)
 	return out
 }
 

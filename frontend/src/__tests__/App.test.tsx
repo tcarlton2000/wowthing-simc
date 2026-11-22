@@ -1,9 +1,10 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { CharacterOverview } from '../components/CharacterOverview';
 import { RaidbotsExport } from '../components/RaidbotsExport';
 import { SimConfigurator } from '../components/SimConfigurator';
 import { SimResults } from '../components/SimResults';
-import type { OptimizationResult, SimJob } from '../types/api';
+import type { CharacterProfile, OptimizationResult, SimJob } from '../types/api';
 
 describe('RaidbotsExport (AC-006)', () => {
   it('copies raw .simc to clipboard and shows confirmation without triggering any network sim call', async () => {
@@ -71,7 +72,7 @@ describe('SimConfigurator (AC-007)', () => {
 
     fireEvent.change(screen.getByLabelText(/Fight Style/i), { target: { value: 'DungeonSlice' } });
     expect(onSettingsChange).toHaveBeenCalledWith(
-      expect.objectContaining({ fightStyle: 'DungeonSlice' })
+      expect.objectContaining({ fightStyle: 'DungeonSlice', durationSec: 360, targets: 1 })
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Find Best Gear Locally/i }));
@@ -126,6 +127,83 @@ describe('SimResults (null swaps regression)', () => {
     expect(
       screen.getByText(/Your currently equipped gear is already optimal for this mode!/i)
     ).toBeInTheDocument();
+  });
+});
+
+describe('CharacterOverview Spec + Hero Tree selector', () => {
+  it('lists available specs with hero tree names and triggers onSelectSpec', () => {
+    const onSelectSpec = vi.fn();
+    const char: CharacterProfile = {
+      id: 1,
+      name: 'Ninjanda',
+      realmId: 1,
+      realmName: 'Thunderhorn',
+      realmSlug: 'thunderhorn',
+      region: 'us',
+      level: 90,
+      classId: 10,
+      className: 'Monk',
+      classSlug: 'monk',
+      raceId: 29,
+      raceName: 'Void Elf',
+      raceSlug: 'void_elf',
+      faction: 0,
+      activeSpecId: 268,
+      specName: 'Brewmaster',
+      specSlug: 'brewmaster',
+      role: 'tank',
+      equippedItemLevel: 300,
+      gold: 5000,
+      warbankGold: 0,
+      talentLoadoutCode: 'CwQ_BM',
+      talentSource: 'battlenet',
+      availableSpecs: [
+        {
+          specId: 268,
+          specName: 'Brewmaster',
+          specSlug: 'brewmaster',
+          role: 'tank',
+          heroTreeName: 'Master of Harmony',
+          loadoutCode: 'CwQ_BM',
+          source: 'battlenet',
+          isActive: true,
+        },
+        {
+          specId: 269,
+          specName: 'Windwalker',
+          specSlug: 'windwalker',
+          role: 'attack',
+          heroTreeName: 'Shado-Pan',
+          loadoutCode: 'C0Q_WW',
+          source: 'battlenet',
+          isActive: false,
+        },
+      ],
+      equippedItems: {},
+      bagItems: [],
+      highestItemLevel: {},
+      currencies: {},
+      publicMode: false,
+      fetchedAt: new Date().toISOString(),
+    };
+
+    render(
+      <CharacterOverview
+        character={char}
+        rules={null}
+        warbandDiscounts={{}}
+        excludedIds={new Set()}
+        onToggleBagItem={vi.fn()}
+        onSelectSpec={onSelectSpec}
+      />
+    );
+
+    const select = screen.getByLabelText(/Spec & Hero Talent Build/i);
+    expect(select).toHaveDisplayValue('Brewmaster — Master of Harmony (Active)');
+    expect(screen.getByRole('option', { name: 'Windwalker — Shado-Pan' })).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: '269' } });
+    expect(onSelectSpec).toHaveBeenCalledWith(269);
   });
 });
 

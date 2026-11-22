@@ -269,6 +269,20 @@ type TalentNode struct {
 	SpellID int `json:"spellId"`
 }
 
+// SpecBuild represents one available specialization and its active talent loadout (from Blizzard Armory or wowthing.org).
+type SpecBuild struct {
+	SpecID       int          `json:"specId"`
+	SpecName     string       `json:"specName"`
+	SpecSlug     string       `json:"specSlug"`
+	Role         string       `json:"role"`
+	HeroTreeID   int          `json:"heroTreeId,omitempty"`
+	HeroTreeName string       `json:"heroTreeName,omitempty"`
+	LoadoutCode  string       `json:"loadoutCode"`
+	Source       string       `json:"source"` // "battlenet" or "wowthing"
+	IsActive     bool         `json:"isActive"`
+	TalentNodes  []TalentNode `json:"talentNodes,omitempty"`
+}
+
 // CharacterProfile is the normalized character data returned to the frontend and optimizer.
 type CharacterProfile struct {
 	ID                   int                       `json:"id"`
@@ -295,6 +309,7 @@ type CharacterProfile struct {
 	TalentLoadoutCode    string                    `json:"talentLoadoutCode"`
 	TalentSource         string                    `json:"talentSource"` // "wowthing", "raiderio", "battlenet", "wowthing-nodes", "default", "missing"
 	TalentNodes          []TalentNode              `json:"talentNodes,omitempty"`
+	AvailableSpecs       []SpecBuild               `json:"availableSpecs,omitempty"`
 	FallbackClassTalents string                    `json:"fallbackClassTalents,omitempty"`
 	FallbackSpecTalents  string                    `json:"fallbackSpecTalents,omitempty"`
 	FallbackHeroTalents  string                    `json:"fallbackHeroTalents,omitempty"`

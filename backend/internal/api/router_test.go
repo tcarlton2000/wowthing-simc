@@ -128,6 +128,28 @@ exit 0
 		t.Fatalf("expected fallback talent in rawSimc, got %+v", prepData)
 	}
 
+	// 3b. POST /api/character/prepare with selectedSpecId switches spec, role, and talents cleanly.
+	specSwitchChar := prepData.Character
+	specSwitchChar.AvailableSpecs = []wowthing.SpecBuild{
+		{SpecID: 71, SpecName: "Arms", SpecSlug: "arms", Role: "attack", HeroTreeName: "Slayer", LoadoutCode: "CcE_ARMS", Source: "battlenet", IsActive: true},
+		{SpecID: 73, SpecName: "Protection", SpecSlug: "protection", Role: "tank", HeroTreeName: "Mountain Thane", LoadoutCode: "CkE_PROT", Source: "battlenet", IsActive: false},
+	}
+	swBody, _ := json.Marshal(map[string]any{"character": specSwitchChar, "selectedSpecId": 73})
+	swRes, err := http.Post(ts.URL+"/api/character/prepare", "application/json", bytes.NewReader(swBody))
+	if err != nil || swRes.StatusCode != http.StatusOK {
+		t.Fatalf("spec switch prepare failed: %v err=%v", swRes, err)
+	}
+	var swData struct {
+		Character wowthing.CharacterProfile `json:"character"`
+		RawSimc   string                    `json:"rawSimc"`
+	}
+	_ = json.NewDecoder(swRes.Body).Decode(&swData)
+	_ = swRes.Body.Close()
+	if swData.Character.ActiveSpecID != 73 || swData.Character.Role != "tank" || !strings.Contains(swData.RawSimc, "spec=protection") || !strings.Contains(swData.RawSimc, "talents=CkE_PROT") {
+		t.Fatalf("expected switched Protection spec + tank role + CkE_PROT talents, got spec=%d role=%s simc=\n%s",
+			swData.Character.ActiveSpecID, swData.Character.Role, swData.RawSimc)
+	}
+
 	// 4. POST /api/sims creates async job and completes in SQLite
 	simBody, _ := json.Marshal(map[string]any{
 		"character": prepData.Character,

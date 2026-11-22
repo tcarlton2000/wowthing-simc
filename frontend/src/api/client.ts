@@ -66,10 +66,13 @@ export const api = {
       body: JSON.stringify({ username, sessionCookie: sessionCookie || '' }),
     }),
 
-  prepareCharacter: (character: CharacterProfile) =>
+  prepareCharacter: (character: CharacterProfile, selectedSpecId?: number) =>
     requestJSON<PrepareCharacterResponse>('/api/character/prepare', {
       method: 'POST',
-      body: JSON.stringify({ character }),
+      body: JSON.stringify({
+        character,
+        ...(selectedSpecId ? { selectedSpecId } : {}),
+      }),
     }),
 
   createSim: (payload: {

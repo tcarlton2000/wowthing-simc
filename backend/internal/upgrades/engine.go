@@ -66,21 +66,41 @@ type BudgetSummary struct {
 	Steps          []UpgradeStep     `json:"steps,omitempty"`
 }
 
+// MaxValidSeasonItemLevel is the upper sanity bound for Midnight Season 2 item levels
+// (Myth 6/6 is 334, plus small headroom). Any wowthing.org HighestItemLevel entry above this
+// is guaranteed to be a stale pre-squish value from Dragonflight/The War Within (ilvl 389..723),
+// because wowthing-again uses Math.Max() on upload and never resets HighestItemLevel across expansions.
+const MaxValidSeasonItemLevel = 345
+
+// HasStalePreSquishHighWater reports whether char.HighestItemLevel contains impossible pre-squish
+// item levels from a previous expansion (> MaxValidSeasonItemLevel), along with the highest stale value found.
+func HasStalePreSquishHighWater(char wowthing.CharacterProfile) (bool, int) {
+	maxStale := 0
+	for _, ilvl := range char.HighestItemLevel {
+		if ilvl > MaxValidSeasonItemLevel && ilvl > maxStale {
+			maxStale = ilvl
+		}
+	}
+	return maxStale > 0, maxStale
+}
+
 // ResolveSlotHighWater computes effective highest unlocked ilvl per ItemRedundancySlot,
 // merging wowthing's HighestItemLevel with maxima inferred from equipped + bag items.
 // For dual slots (Finger, Trinket), WoW requires two items at >= ilvl to grant the 0-crest discount.
 func ResolveSlotHighWater(char wowthing.CharacterProfile) map[int]int {
 	hw := make(map[int]int, len(char.HighestItemLevel)+16)
-	for slot, ilvl := range char.HighestItemLevel {
-		if ilvl > 0 {
-			hw[slot] = ilvl
+	if stale, _ := HasStalePreSquishHighWater(char); !stale {
+		for slot, ilvl := range char.HighestItemLevel {
+			if ilvl > 0 && ilvl <= MaxValidSeasonItemLevel {
+				hw[slot] = ilvl
+			}
 		}
 	}
 
 	// Collect owned item levels per redundancy slot for inference fallback.
 	ownedBySlot := make(map[int][]int)
 	addItem := func(it wowthing.GearItem) {
-		if it.ItemLevel <= 0 {
+		if it.ItemLevel <= 0 || it.ItemLevel > MaxValidSeasonItemLevel {
 			return
 		}
 		if rSlot, ok := wowthing.RedundancySlotForInventoryType(it.InventoryType); ok {
@@ -181,12 +201,17 @@ func CandidateUpgrades(
 		base.TargetRank = item.Upgrade.CurrentRank
 	}
 
-	if mode == ModeExisting || item.Upgrade == nil {
+	if mode == ModeExisting || item.Upgrade == nil || !item.Upgrade.CurrentSeason {
 		return []UpgradedItem{base}
 	}
 
 	track, ok := rules.TrackByID(item.Upgrade.TrackID)
 	if !ok || item.Upgrade.CurrentRank <= 0 || item.Upgrade.CurrentRank >= item.Upgrade.MaxRank {
+		return []UpgradedItem{base}
+	}
+	// Safety check: refuse to upgrade prior-season items whose ilvl falls below the active season's track ladder
+	// (e.g., Midnight S1 Hero 259 items must never be mapped onto Midnight S2 Hero 305..321).
+	if len(track.ItemLevels) > 0 && item.ItemLevel > 0 && item.ItemLevel < track.ItemLevels[0]-5 {
 		return []UpgradedItem{base}
 	}
 

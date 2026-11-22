@@ -352,11 +352,25 @@ func TestTalentResolver_PrefersBattleNetArmoryWhenConfigured(t *testing.T) {
 		}
 		if strings.Contains(r.URL.Path, "/specializations") {
 			w.Write([]byte(`{
-				"active_specialization": {"id": 268},
-				"specializations": [{
-					"specialization": {"id": 268},
-					"loadouts": [{"is_active": true, "talent_loadout_code": "CwQ_LIVE_FROM_ARMORY"}]
-				}]
+				"active_specialization": {"id": 268, "name": "Brewmaster"},
+				"specializations": [
+					{
+						"specialization": {"id": 268, "name": "Brewmaster"},
+						"loadouts": [{
+							"is_active": true,
+							"talent_loadout_code": "CwQ_LIVE_FROM_ARMORY",
+							"selected_hero_talent_tree": {"id": 66, "name": "Master of Harmony"}
+						}]
+					},
+					{
+						"specialization": {"id": 269, "name": "Windwalker"},
+						"loadouts": [{
+							"is_active": true,
+							"talent_loadout_code": "C0Q_WW_SHADO_PAN",
+							"selected_hero_talent_tree": {"id": 64, "name": "Shado-Pan"}
+						}]
+					}
+				]
 			}`))
 			return
 		}
@@ -379,6 +393,20 @@ func TestTalentResolver_PrefersBattleNetArmoryWhenConfigured(t *testing.T) {
 	}
 	if code != "CwQ_LIVE_FROM_ARMORY" || source != "battlenet" {
 		t.Fatalf("expected battlenet Armory priority, got code=%q source=%q", code, source)
+	}
+
+	activeID, builds, err := resolver.FetchBattleNetSpecs(context.Background(), "us", "illidan", "Ninjanda")
+	if err != nil {
+		t.Fatalf("FetchBattleNetSpecs: %v", err)
+	}
+	if activeID != 268 || len(builds) != 2 {
+		t.Fatalf("expected activeID=268 and 2 spec builds, got active=%d len=%d", activeID, len(builds))
+	}
+	if builds[0].HeroTreeName != "Master of Harmony" || builds[0].Role != "tank" || !builds[0].IsActive {
+		t.Fatalf("unexpected Brewmaster build: %+v", builds[0])
+	}
+	if builds[1].SpecSlug != "windwalker" || builds[1].HeroTreeName != "Shado-Pan" || builds[1].Role != "attack" || builds[1].IsActive {
+		t.Fatalf("unexpected Windwalker build: %+v", builds[1])
 	}
 }
 

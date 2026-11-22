@@ -33,8 +33,20 @@ export function SimConfigurator({
   const update = <K extends keyof SimSettings>(key: K, value: SimSettings[K]) => {
     onSettingsChange({ ...settings, [key]: value });
   };
+  const handleFightStyleChange = (nextStyle: string) => {
+    const next: SimSettings = { ...settings, fightStyle: nextStyle };
+    if (nextStyle === 'DungeonSlice') {
+      // Match Raidbots DungeonSlice defaults: 6-minute route and desired_targets=1.
+      next.durationSec = 360;
+      next.targets = 1;
+    } else if (settings.fightStyle === 'DungeonSlice' && settings.durationSec === 360) {
+      next.durationSec = 300;
+    }
+    onSettingsChange(next);
+  };
+  const isDungeonSlice = settings.fightStyle === 'DungeonSlice';
   const unsupportedTankDungeonSlice =
-    characterRole === 'tank' && settings.fightStyle === 'DungeonSlice';
+    characterRole === 'tank' && isDungeonSlice;
 
   return (
     <section className="card" aria-label="Local SimulationCraft Optimizer">
@@ -80,13 +92,17 @@ export function SimConfigurator({
       </div>
 
       <h3>Encounter &amp; Precision Settings</h3>
+      <p className="small-muted" style={{ marginTop: 0, marginBottom: 10 }}>
+        Defaults match Raidbots (Optimal Raid Buffs, 360s / 1-target script for DungeonSlice, 300s
+        for Patchwerk, 0.2% target error).
+      </p>
       <div className="grid-3">
         <div className="field">
           <label htmlFor="sim-fight-style">Fight Style</label>
           <select
             id="sim-fight-style"
             value={settings.fightStyle}
-            onChange={(e) => update('fightStyle', e.target.value)}
+            onChange={(e) => handleFightStyleChange(e.target.value)}
           >
             {FIGHT_STYLES.map((fs) => (
               <option key={fs.value} value={fs.value}>
@@ -97,13 +113,16 @@ export function SimConfigurator({
         </div>
 
         <div className="field">
-          <label htmlFor="sim-targets">Targets</label>
+          <label htmlFor="sim-targets">
+            Targets{isDungeonSlice ? ' (fixed by DungeonSlice)' : ''}
+          </label>
           <input
             id="sim-targets"
             type="number"
             min={1}
             max={20}
-            value={settings.targets}
+            disabled={isDungeonSlice}
+            value={isDungeonSlice ? 1 : settings.targets}
             onChange={(e) => update('targets', Math.max(1, Number(e.target.value) || 1))}
           />
         </div>
@@ -117,7 +136,7 @@ export function SimConfigurator({
             max={1200}
             step={30}
             value={settings.durationSec}
-            onChange={(e) => update('durationSec', Math.max(30, Number(e.target.value) || 300))}
+            onChange={(e) => update('durationSec', Math.max(30, Number(e.target.value) || (isDungeonSlice ? 360 : 300)))}
           />
         </div>
 
@@ -192,14 +211,14 @@ export function SimConfigurator({
           <button
             type="button"
             style={{ marginLeft: 8, padding: '4px 10px' }}
-            onClick={() => update('fightStyle', 'HecticAddCleave')}
+            onClick={() => handleFightStyleChange('HecticAddCleave')}
           >
             Switch to HecticAddCleave (M+ AoE)
           </button>{' '}
           <button
             type="button"
             style={{ marginLeft: 4, padding: '4px 10px' }}
-            onClick={() => update('fightStyle', 'Patchwerk')}
+            onClick={() => handleFightStyleChange('Patchwerk')}
           >
             Switch to Patchwerk
           </button>

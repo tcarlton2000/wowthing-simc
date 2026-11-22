@@ -159,7 +159,8 @@ func (s *Server) handleFetchUser(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePrepareCharacter(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Character wowthing.CharacterProfile `json:"character"`
+		Character      wowthing.CharacterProfile `json:"character"`
+		SelectedSpecID int                       `json:"selectedSpecId,omitempty"`
 	}
 	if err := decodeJSONBody(r, &req, 4<<20); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
@@ -171,7 +172,71 @@ func (s *Server) handlePrepareCharacter(w http.ResponseWriter, r *http.Request) 
 	}
 
 	char := req.Character
+	char.Warnings = nil
+
+	// Populate AvailableSpecs from Blizzard WoW Armory if configured and not already loaded from battlenet.
+	hasArmorySpecs := false
+	for _, sp := range char.AvailableSpecs {
+		if sp.Source == "battlenet" {
+			hasArmorySpecs = true
+			break
+		}
+	}
+	if s.wtClient.HasBattleNet() && !hasArmorySpecs {
+		if activeID, armorySpecs, err := s.wtClient.FetchArmorySpecializations(r.Context(), &char); err == nil && len(armorySpecs) > 0 {
+			// Preserve raw wowthing TalentNodes per spec as fallback in case any spec's hash is pre-patch.
+			nodesBySpec := make(map[int][]wowthing.TalentNode, len(char.AvailableSpecs))
+			for _, old := range char.AvailableSpecs {
+				if len(old.TalentNodes) > 0 {
+					nodesBySpec[old.SpecID] = old.TalentNodes
+				}
+			}
+			for i := range armorySpecs {
+				if len(armorySpecs[i].TalentNodes) == 0 {
+					armorySpecs[i].TalentNodes = nodesBySpec[armorySpecs[i].SpecID]
+				}
+			}
+			char.AvailableSpecs = armorySpecs
+			// If caller didn't override spec, sync to Armory's live active spec!
+			if req.SelectedSpecID == 0 && activeID > 0 {
+				req.SelectedSpecID = activeID
+			}
+		} else if err != nil {
+			char.Warnings = append(char.Warnings, fmt.Sprintf("Could not fetch specializations from WoW Armory (%v); using wowthing.org specs.", err))
+		}
+	}
+
+	// Apply requested (or Armory-synced) spec build onto the character profile.
+	if req.SelectedSpecID > 0 {
+		for _, sp := range char.AvailableSpecs {
+			if sp.SpecID == req.SelectedSpecID {
+				char.ActiveSpecID = sp.SpecID
+				if sp.SpecName != "" {
+					char.SpecName = sp.SpecName
+				}
+				if sp.SpecSlug != "" {
+					char.SpecSlug = sp.SpecSlug
+				}
+				if sp.Role != "" {
+					char.Role = sp.Role
+				}
+				char.TalentLoadoutCode = sp.LoadoutCode
+				char.TalentSource = sp.Source
+				char.TalentNodes = sp.TalentNodes
+				char.FallbackClassTalents = ""
+				char.FallbackSpecTalents = ""
+				char.FallbackHeroTalents = ""
+				break
+			}
+		}
+	}
+
 	s.ensureValidTalents(r.Context(), &char)
+
+	if stale, maxStale := upgrades.HasStalePreSquishHighWater(char); stale {
+		char.Warnings = append(char.Warnings,
+			fmt.Sprintf("wowthing.org reported pre-squish slot high-water marks (up to ilvl %d from a previous expansion). Ignoring stale high-water marks and inferring 0-crest gold-only upgrade limits from your current Midnight gear instead.", maxStale))
+	}
 
 	slotHW := upgrades.ResolveSlotHighWater(char)
 	warbandDiscounts := make(map[int]bool, len(s.rules.Tracks))
@@ -378,17 +443,13 @@ func (s *Server) ensureValidTalents(ctx context.Context, char *wowthing.Characte
 	if char == nil {
 		return
 	}
-	// Already resolved cleanly from WoW Armory or converted to valid entry:rank format on an earlier prepare call.
-	if char.TalentSource == "battlenet" && char.TalentLoadoutCode != "" {
-		return
-	}
 	if char.FallbackClassTalents != "" || char.FallbackSpecTalents != "" || char.FallbackHeroTalents != "" {
 		return
 	}
 
-	// Step 0 (Preferred): When Blizzard WoW Armory API credentials are configured, fetch live talents
-	// directly from WoW Armory first instead of relying on wowthing.org's cached talent string.
-	if s.wtClient.HasBattleNet() {
+	// Step 0 (Preferred): When Blizzard WoW Armory API credentials are configured and we don't already
+	// have an Armory loadout loaded for this spec, try fetching live talents directly from WoW Armory.
+	if s.wtClient.HasBattleNet() && char.TalentSource != "battlenet" {
 		armoryChar := *char
 		if err := s.wtClient.FetchArmoryTalents(ctx, &armoryChar); err == nil && armoryChar.TalentLoadoutCode != "" {
 			if valErr := s.runner.ValidateTalentHash(ctx, armoryChar); valErr == nil {

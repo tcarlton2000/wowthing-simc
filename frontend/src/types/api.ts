@@ -52,6 +52,19 @@ export interface TalentNode {
   spellId: number;
 }
 
+export interface SpecBuild {
+  specId: number;
+  specName: string;
+  specSlug: string;
+  role: string;
+  heroTreeId?: number;
+  heroTreeName?: string;
+  loadoutCode: string;
+  source: string;
+  isActive: boolean;
+  talentNodes?: TalentNode[];
+}
+
 export interface CharacterProfile {
   id: number;
   name: string;
@@ -77,6 +90,7 @@ export interface CharacterProfile {
   talentLoadoutCode: string;
   talentSource: string;
   talentNodes?: TalentNode[];
+  availableSpecs?: SpecBuild[];
   fallbackClassTalents?: string;
   fallbackSpecTalents?: string;
   fallbackHeroTalents?: string;

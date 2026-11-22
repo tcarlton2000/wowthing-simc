@@ -32,9 +32,9 @@ var UpgradeTrackNames = map[int]string{
 	978: "Myth",
 }
 
-// SeasonBonusListGroups matches Constants.seasonItemBonusListGroups in wowthing-again (Midnight S2: 613..618, plus S1: 607..612).
+// SeasonBonusListGroups matches active Constants.seasonItemBonusListGroups in wowthing-again (Midnight S2: 613..618).
+// Obsolete Midnight S1 groups (607..612) are excluded because prior-season gear is locked and cannot be upgraded.
 var SeasonBonusListGroups = map[int]bool{
-	607: true, 608: true, 609: true, 610: true, 611: true, 612: true,
 	613: true, 614: true, 615: true, 616: true, 617: true, 618: true,
 }
 
@@ -609,7 +609,20 @@ func parseCharacterArray(
 		} `json:"loadouts"`
 	}
 	if err := json.Unmarshal(arr[52], &rawSpecs); err == nil {
-		if specData, ok := rawSpecs[strconv.Itoa(activeSpecID)]; ok && len(specData.Loadouts) > 0 {
+		// Populate AvailableSpecs for all specializations known in wowthing.org.
+		specIDs := make([]int, 0, len(rawSpecs))
+		for k := range rawSpecs {
+			if id, err := strconv.Atoi(k); err == nil && id > 0 {
+				specIDs = append(specIDs, id)
+			}
+		}
+		sort.Ints(specIDs)
+
+		for _, sID := range specIDs {
+			specData := rawSpecs[strconv.Itoa(sID)]
+			if len(specData.Loadouts) == 0 {
+				continue
+			}
 			chosenIdx := 0
 			for i, lo := range specData.Loadouts {
 				if lo.Active {
@@ -618,18 +631,46 @@ func parseCharacterArray(
 				}
 			}
 			chosen := specData.Loadouts[chosenIdx]
-			if strings.TrimSpace(chosen.LoadoutCode) != "" {
-				char.TalentLoadoutCode = strings.TrimSpace(chosen.LoadoutCode)
-				char.TalentSource = "wowthing"
-			}
+			var nodes []TalentNode
 			for _, t := range chosen.Talents {
 				if len(t) >= 3 && t[0] > 0 && t[1] > 0 {
-					char.TalentNodes = append(char.TalentNodes, TalentNode{
+					nodes = append(nodes, TalentNode{
 						NodeID:  t[0],
 						Rank:    t[1],
 						SpellID: t[2],
 					})
 				}
+			}
+
+			sName := fmt.Sprintf("Spec #%d", sID)
+			sSlug := ""
+			sRole := SpecRoleByID(sID)
+			if staticMeta != nil {
+				if sp, ok := staticMeta.Specializations[sID]; ok {
+					sName = sp.Name
+					sSlug = simcSlug(sp.Name)
+					sRole = simcRole(sp.Role)
+				}
+			}
+			code := strings.TrimSpace(chosen.LoadoutCode)
+			char.AvailableSpecs = append(char.AvailableSpecs, SpecBuild{
+				SpecID:      sID,
+				SpecName:    sName,
+				SpecSlug:    sSlug,
+				Role:        sRole,
+				HeroTreeID:  chosen.HeroTreeID,
+				LoadoutCode: code,
+				Source:      "wowthing",
+				IsActive:    sID == activeSpecID,
+				TalentNodes: nodes,
+			})
+
+			if sID == activeSpecID {
+				if code != "" {
+					char.TalentLoadoutCode = code
+					char.TalentSource = "wowthing"
+				}
+				char.TalentNodes = nodes
 			}
 		}
 	}

@@ -119,13 +119,16 @@ func (r *Runner) RunOptimization(
 	// Stage 0 (Smart Sim): when the raw search space is large (> 120 combos), run a fast per-slot
 	// single-item screening pass (chunked <= 48/batch) so cross-slot pruning keeps the genuinely
 	// highest-DPS items/upgrades across every slot instead of arbitrary DFS order.
+	// If the character is wearing an illegal/off-spec weapon (e.g. 1H Prot axe on Arms Warrior),
+	// screen against a valid spec weapon so non-weapon stat weights aren't distorted!
 	var variantDPS map[string]float64
 	estSpace := EstimateRawSearchSpace(char, rules, opts)
 	if estSpace > 120 {
-		screenCands, candToVariant := BuildSingleSlotScreenCandidates(char, rules, opts)
+		stage0Char := Stage0ReferenceCharacter(char, rules, opts)
+		screenCands, candToVariant := BuildSingleSlotScreenCandidates(stage0Char, rules, opts)
 		if len(screenCands) > 0 {
-			screenIter := capIter(80, s.Iterations)
-			screenRes, err := r.runSimcChunked(ctx, char, s, screenCands, 0, screenIter, 48, func(done, total int) {
+			screenIter := capIter(stageIterations(s.FightStyle, 150, 200), s.Iterations)
+			screenRes, err := r.runSimcChunked(ctx, stage0Char, s, screenCands, 0, screenIter, 48, func(done, total int) {
 				pct := 5 + int(float64(done)/float64(total)*15.0)
 				notify(fmt.Sprintf("stage 0 per-slot screening (%d/%d item/upgrade variants)", done, total), pct, estSpace)
 			})
@@ -142,17 +145,32 @@ func (r *Runner) RunOptimization(
 					opts.ExcludedInstanceIDs[instID] = true
 				}
 			}
-			variantDPS = make(map[string]float64, len(candToVariant)+len(char.EquippedItems))
-			for _, it := range char.EquippedItems {
+			variantDPS = make(map[string]float64, len(candToVariant)+len(stage0Char.EquippedItems)+1)
+			baselineWeapons := make(map[int]upgrades.UpgradedItem, 2)
+			for slot, it := range stage0Char.EquippedItems {
 				rank := 0
 				if it.Upgrade != nil {
 					rank = it.Upgrade.CurrentRank
 				}
-				variantDPS[fmt.Sprintf("%s@%d", it.InstanceID, rank)] = screenRes.BaselineDPS
+				u := upgrades.UpgradedItem{
+					BaseItem:       it,
+					TargetRank:     rank,
+					TargetItemLvl:  it.ItemLevel,
+					TargetBonusIDs: append([]int(nil), it.BonusIDs...),
+				}
+				// Store DPS deltas relative to stage0Char baseline so every baseline item/weapon combo scores 0.0
+				// and 1H+1H vs 2H weapon combos are compared on an identical scale.
+				variantDPS[VariantKey(u)] = 0
+				if slot == wowthing.SlotMainHand || slot == wowthing.SlotOffHand {
+					baselineWeapons[slot] = u
+				}
+			}
+			if len(baselineWeapons) > 0 {
+				variantDPS[WeaponComboKey(baselineWeapons)] = 0
 			}
 			for candID, vk := range candToVariant {
 				if dps, ok := screenRes.ProfilesetDPS[candID]; ok {
-					variantDPS[vk] = dps
+					variantDPS[vk] = dps - screenRes.BaselineDPS
 				}
 			}
 		}
@@ -168,9 +186,11 @@ func (r *Runner) RunOptimization(
 	stageCandidates := gen.Candidates
 
 	// Progressive 3-stage funnel (Raidbots Smart Sim style):
-	// Stage 1: > 32 combos -> fast 80-iter screen (chunked <= 64/batch for low RAM & live progress) -> top 24
+	// Use higher screening iterations on high-variance fight styles (DungeonSlice / HecticAddCleave)
+	// so tight 0.2-0.3% upgrades (like neck/ring secondary stat swaps) aren't dropped by Monte Carlo noise.
+	// Stage 1: > 32 combos -> fast screen (chunked <= 64/batch for low RAM & live progress) -> top 32
 	if len(stageCandidates) > 32 {
-		iter1 := capIter(80, s.Iterations)
+		iter1 := capIter(stageIterations(s.FightStyle, 150, 200), s.Iterations)
 		res1, err := r.runSimcChunked(ctx, char, s, stageCandidates, 0, iter1, 64, func(done, total int) {
 			pct := 30 + int(float64(done)/float64(total)*30.0)
 			notify(fmt.Sprintf("stage 1 fast screening (%d/%d combinations @ %d iter)", done, total, iter1), pct, totalCombos)
@@ -180,12 +200,12 @@ func (r *Runner) RunOptimization(
 		}
 		warnings = append(warnings, res1.Warnings...)
 		stageCandidates = filterHealthyCandidates(stageCandidates, res1.ProfilesetDPS)
-		stageCandidates = selectTopCandidates(stageCandidates, res1.ProfilesetDPS, 24)
+		stageCandidates = selectTopCandidates(stageCandidates, res1.ProfilesetDPS, 32)
 	}
 
-	// Stage 2: > 8 combos -> medium 250-iter screen -> top 8
-	if len(stageCandidates) > 8 {
-		iter2 := capIter(250, s.Iterations)
+	// Stage 2: > 12 combos -> medium refinement screen -> top 12
+	if len(stageCandidates) > 12 {
+		iter2 := capIter(stageIterations(s.FightStyle, 350, 500), s.Iterations)
 		notify(fmt.Sprintf("stage 2 refinement (%d combinations @ %d iter)", len(stageCandidates), iter2), 62, totalCombos)
 		res2, err := r.runSimcBatchWithRetry(ctx, char, s, stageCandidates, 0, iter2)
 		if err != nil {
@@ -193,10 +213,10 @@ func (r *Runner) RunOptimization(
 		}
 		warnings = append(warnings, res2.Warnings...)
 		stageCandidates = filterHealthyCandidates(stageCandidates, res2.ProfilesetDPS)
-		stageCandidates = selectTopCandidates(stageCandidates, res2.ProfilesetDPS, 8)
+		stageCandidates = selectTopCandidates(stageCandidates, res2.ProfilesetDPS, 12)
 	}
 
-	// Stage 3: Final precision simulation on top <= 8 candidates at user's chosen target_error / iterations.
+	// Stage 3: Final precision simulation on top <= 12 candidates at user's chosen target_error / iterations.
 	notify(fmt.Sprintf("final precision sim (top %d combinations)", len(stageCandidates)), 80, totalCombos)
 	finalRes, err := r.runSimcBatchWithRetry(ctx, char, s, stageCandidates, s.TargetError, s.Iterations)
 	if err != nil {
@@ -663,6 +683,13 @@ func parseSimcJSONReport(raw []byte) (*simcBatchResult, error) {
 		res.ProfilesetDPS[ps.Name] = ps.Mean
 	}
 	return res, nil
+}
+
+func stageIterations(fightStyle string, normalIter, highVarianceIter int) int {
+	if fightStyle == "DungeonSlice" || fightStyle == "HecticAddCleave" {
+		return highVarianceIter
+	}
+	return normalIter
 }
 
 func capIter(stageIter, userIter int) int {

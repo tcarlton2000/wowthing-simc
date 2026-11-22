@@ -125,23 +125,38 @@ func (r *TalentResolver) fetchRaiderIO(ctx context.Context, region, realmSlug, c
 
 type bnetSpecResponse struct {
 	ActiveSpecialization *struct {
-		ID int `json:"id"`
+		ID   int    `json:"id"`
+		Name string `json:"name"`
 	} `json:"active_specialization"`
 	Specializations []struct {
 		Specialization struct {
-			ID int `json:"id"`
+			ID   int    `json:"id"`
+			Name string `json:"name"`
 		} `json:"specialization"`
 		Loadouts []struct {
-			IsActive           bool   `json:"is_active"`
-			TalentLoadoutCode  string `json:"talent_loadout_code"`
+			IsActive               bool   `json:"is_active"`
+			TalentLoadoutCode      string `json:"talent_loadout_code"`
+			SelectedHeroTalentTree *struct {
+				ID   int    `json:"id"`
+				Name string `json:"name"`
+			} `json:"selected_hero_talent_tree"`
 		} `json:"loadouts"`
 	} `json:"specializations"`
 }
 
-func (r *TalentResolver) fetchBattleNet(ctx context.Context, region, realmSlug, charName string) (string, error) {
+// FetchBattleNetSpecs queries Blizzard WoW Armory for all specializations on a character,
+// returning the active spec ID and every spec's active loadout + Hero Talent tree name.
+func (r *TalentResolver) FetchBattleNetSpecs(ctx context.Context, region, realmSlug, charName string) (int, []SpecBuild, error) {
+	if !r.HasBattleNet() {
+		return 0, nil, fmt.Errorf("Battle.net credentials are not configured")
+	}
+	if region == "" || realmSlug == "" || charName == "" {
+		return 0, nil, fmt.Errorf("missing region, realm, or character name for Armory lookup")
+	}
+
 	token, err := r.getBnetToken(ctx)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	reg := strings.ToLower(region)
 	apiBase := r.bnetAPIBaseURL
@@ -156,54 +171,110 @@ func (r *TalentResolver) fetchBattleNet(ctx context.Context, region, realmSlug, 
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("battle.net HTTP %d", resp.StatusCode)
+		return 0, nil, fmt.Errorf("battle.net HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	var parsed bnetSpecResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return "", fmt.Errorf("decode battle.net specializations: %w", err)
+		return 0, nil, fmt.Errorf("decode battle.net specializations: %w", err)
 	}
 	activeSpecID := 0
 	if parsed.ActiveSpecialization != nil {
 		activeSpecID = parsed.ActiveSpecialization.ID
 	}
-	var firstFallback string
+
+	builds := make([]SpecBuild, 0, len(parsed.Specializations))
 	for _, spec := range parsed.Specializations {
-		if activeSpecID != 0 && spec.Specialization.ID != activeSpecID {
+		if spec.Specialization.ID <= 0 || len(spec.Loadouts) == 0 {
 			continue
 		}
-		for _, lo := range spec.Loadouts {
-			code := strings.TrimSpace(lo.TalentLoadoutCode)
-			if code == "" {
+		// Pick the active loadout for this spec (or first non-empty loadout).
+		chosenIdx := -1
+		for i, lo := range spec.Loadouts {
+			if strings.TrimSpace(lo.TalentLoadoutCode) == "" {
 				continue
 			}
 			if lo.IsActive {
-				return code, nil
+				chosenIdx = i
+				break
 			}
-			if firstFallback == "" {
-				firstFallback = code
+			if chosenIdx == -1 {
+				chosenIdx = i
 			}
 		}
+		if chosenIdx < 0 {
+			continue
+		}
+		chosen := spec.Loadouts[chosenIdx]
+		heroID := 0
+		heroName := ""
+		if chosen.SelectedHeroTalentTree != nil {
+			heroID = chosen.SelectedHeroTalentTree.ID
+			heroName = strings.TrimSpace(chosen.SelectedHeroTalentTree.Name)
+		}
+		builds = append(builds, SpecBuild{
+			SpecID:       spec.Specialization.ID,
+			SpecName:     strings.TrimSpace(spec.Specialization.Name),
+			SpecSlug:     simcSlug(spec.Specialization.Name),
+			Role:         SpecRoleByID(spec.Specialization.ID),
+			HeroTreeID:   heroID,
+			HeroTreeName: heroName,
+			LoadoutCode:  strings.TrimSpace(chosen.TalentLoadoutCode),
+			Source:       "battlenet",
+			IsActive:     spec.Specialization.ID == activeSpecID,
+		})
 	}
-	if firstFallback != "" {
-		return firstFallback, nil
+
+	if len(builds) == 0 {
+		return activeSpecID, nil, fmt.Errorf("no talent_loadout_code in Battle.net Armory response")
 	}
-	return "", fmt.Errorf("no talent_loadout_code in Battle.net Armory response")
+	return activeSpecID, builds, nil
+}
+
+func (r *TalentResolver) fetchBattleNet(ctx context.Context, region, realmSlug, charName string) (string, error) {
+	activeSpecID, builds, err := r.FetchBattleNetSpecs(ctx, region, realmSlug, charName)
+	if err != nil {
+		return "", err
+	}
+	for _, b := range builds {
+		if b.SpecID == activeSpecID && b.LoadoutCode != "" {
+			return b.LoadoutCode, nil
+		}
+	}
+	return builds[0].LoadoutCode, nil
+}
+
+// SpecRoleByID returns the SimulationCraft role ("tank", "heal", "attack", "spell") for a WoW spec ID.
+func SpecRoleByID(specID int) string {
+	switch specID {
+	// Tanks
+	case 250, 581, 104, 268, 66, 73:
+		return "tank"
+	// Healers
+	case 105, 1468, 270, 65, 256, 257, 264:
+		return "heal"
+	// Ranged spell casters
+	case 102, 1467, 1473, 1480, 62, 63, 64, 258, 262, 265, 266, 267:
+		return "spell"
+	// Melee / Ranged physical DPS
+	default:
+		return "attack"
+	}
 }
 
 func (r *TalentResolver) getBnetToken(ctx context.Context) (string, error) {

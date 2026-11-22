@@ -36,6 +36,75 @@ const (
 	ArmorShield  = 6
 )
 
+// PrimaryStat matches wowthing-again PrimaryStat enum values from item-enUS / static-enUS.
+const (
+	PrimaryStatNone              = 0
+	PrimaryStatAgility           = 1
+	PrimaryStatIntellect         = 2
+	PrimaryStatStrength          = 3
+	PrimaryStatAgilityIntellect  = 10
+	PrimaryStatAgilityStrength   = 11
+	PrimaryStatIntellectStrength = 12
+	PrimaryStatAll               = 13
+)
+
+// SpecPrimaryStat returns the primary stat (1=Agility, 2=Intellect, 3=Strength) for a WoW specialization ID.
+func SpecPrimaryStat(specID int) int {
+	switch specID {
+	// Agility
+	case 253, 254, 255, // Hunter (BM, MM, Survival)
+		259, 260, 261, // Rogue (Assassination, Outlaw, Subtlety)
+		263,           // Enhancement Shaman
+		268, 269,      // Monk (Brewmaster, Windwalker)
+		103, 104,      // Druid (Feral, Guardian)
+		577, 581:      // Demon Hunter (Havoc, Vengeance)
+		return PrimaryStatAgility
+	// Intellect
+	case 65,            // Holy Paladin
+		256, 257, 258,  // Priest (Disc, Holy, Shadow)
+		262, 264,       // Shaman (Elemental, Restoration)
+		62, 63, 64,     // Mage (Arcane, Fire, Frost)
+		265, 266, 267,  // Warlock (Affliction, Demonology, Destruction)
+		270,            // Mistweaver Monk
+		102, 105,       // Druid (Balance, Restoration)
+		1480,           // Devourer Demon Hunter
+		1467, 1468, 1473: // Evoker (Devastation, Preservation, Augmentation)
+		return PrimaryStatIntellect
+	// Strength
+	case 71, 72, 73,    // Warrior (Arms, Fury, Protection)
+		66, 70,         // Paladin (Protection, Retribution)
+		250, 251, 252:  // Death Knight (Blood, Frost, Unholy)
+		return PrimaryStatStrength
+	default:
+		return PrimaryStatNone
+	}
+}
+
+// IsPrimaryStatCompatible reports whether an item's PrimaryStat enum value provides the spec's primary stat
+// (or has no primary stat / dynamically adapts to all 3 stats).
+func IsPrimaryStatCompatible(itemPrimaryStat, specID int) bool {
+	specStat := SpecPrimaryStat(specID)
+	if specStat == PrimaryStatNone || itemPrimaryStat == PrimaryStatNone || itemPrimaryStat == PrimaryStatAll {
+		return true
+	}
+	switch specStat {
+	case PrimaryStatAgility:
+		return itemPrimaryStat == PrimaryStatAgility ||
+			itemPrimaryStat == PrimaryStatAgilityIntellect ||
+			itemPrimaryStat == PrimaryStatAgilityStrength
+	case PrimaryStatIntellect:
+		return itemPrimaryStat == PrimaryStatIntellect ||
+			itemPrimaryStat == PrimaryStatAgilityIntellect ||
+			itemPrimaryStat == PrimaryStatIntellectStrength
+	case PrimaryStatStrength:
+		return itemPrimaryStat == PrimaryStatStrength ||
+			itemPrimaryStat == PrimaryStatAgilityStrength ||
+			itemPrimaryStat == PrimaryStatIntellectStrength
+	default:
+		return true
+	}
+}
+
 // SpecWeaponRules encodes weapon legality for a WoW specialization (ported from wowthing-again).
 type SpecWeaponRules struct {
 	DualWield      bool

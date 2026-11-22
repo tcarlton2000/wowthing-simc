@@ -20,7 +20,7 @@ const DEFAULT_SETTINGS: SimSettings = {
   fightStyle: 'Patchwerk',
   targets: 1,
   durationSec: 300,
-  targetError: 0.25,
+  targetError: 0.2,
   iterations: 0,
   bloodlust: true,
   arcaneIntellect: true,
@@ -47,6 +47,7 @@ export function App() {
   const [userData, setUserData] = useState<UserCharactersResponse | null>(null);
 
   const [selectedChar, setSelectedChar] = useState<CharacterProfile | null>(null);
+  const [switchingSpec, setSwitchingSpec] = useState(false);
   const [rawSimc, setRawSimc] = useState('');
   const [warbandDiscounts, setWarbandDiscounts] = useState<Record<string, boolean>>({});
   const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set());
@@ -64,27 +65,66 @@ export function App() {
     api.listSims().then((r) => setHistory(r.jobs)).catch(() => {});
   }, []);
 
-  // Poll active simulation job while queued or running.
+  // Poll active simulation job sequentially while queued or running so overlapping requests
+  // can never overwrite a completed status with a stale "running" response.
+  const activeJobId = activeJob?.id ?? null;
+  const activeJobStatus = activeJob?.status ?? null;
+
   useEffect(() => {
-    if (!activeJob || (activeJob.status !== 'queued' && activeJob.status !== 'running')) {
+    if (!activeJobId || (activeJobStatus !== 'queued' && activeJobStatus !== 'running')) {
       return;
     }
-    const timer = window.setInterval(async () => {
+
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const poll = async () => {
       try {
-        const detail = await api.getSim(activeJob.id);
-        setActiveJob(detail.job);
+        const detail = await api.getSim(activeJobId);
+        if (cancelled) return;
+
+        setActiveJob((prev) => {
+          if (prev && prev.id === detail.job.id) {
+            const prevDone = prev.status !== 'queued' && prev.status !== 'running';
+            const nextRunning = detail.job.status === 'queued' || detail.job.status === 'running';
+            if (prevDone && nextRunning) {
+              return prev;
+            }
+          }
+          return detail.job;
+        });
+
+        setHistory((prev) => {
+          const exists = prev.some((h) => h.id === detail.job.id);
+          if (!exists) return [detail.job, ...prev];
+          return prev.map((h) => (h.id === detail.job.id ? detail.job : h));
+        });
+
         if (detail.result) {
           setActiveResult(detail.result);
         }
+
         if (detail.job.status !== 'queued' && detail.job.status !== 'running') {
           api.listSims().then((r) => setHistory(r.jobs)).catch(() => {});
+          return;
         }
       } catch {
         // Keep polling transiently if backend is busy.
       }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [activeJob]);
+
+      if (!cancelled) {
+        timerId = window.setTimeout(poll, 1000);
+      }
+    };
+
+    timerId = window.setTimeout(poll, 1000);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [activeJobId, activeJobStatus]);
 
   const handleFetchUser = async (username: string, sessionCookie: string) => {
     setLoadingUser(true);
@@ -108,6 +148,7 @@ export function App() {
   const handleSelectCharacter = async (char: CharacterProfile) => {
     setExcludedIds(new Set());
     setUserError(null);
+    setSwitchingSpec(true);
     try {
       const prepared = await api.prepareCharacter(char);
       setSelectedChar(prepared.character);
@@ -115,6 +156,24 @@ export function App() {
       setWarbandDiscounts(prepared.warbandDiscounts);
     } catch (err) {
       setUserError(err instanceof ApiClientError ? err.message : 'Failed to prepare character SimC.');
+    } finally {
+      setSwitchingSpec(false);
+    }
+  };
+
+  const handleSelectSpec = async (specId: number) => {
+    if (!selectedChar || specId === selectedChar.activeSpecId) return;
+    setUserError(null);
+    setSwitchingSpec(true);
+    try {
+      const prepared = await api.prepareCharacter(selectedChar, specId);
+      setSelectedChar(prepared.character);
+      setRawSimc(prepared.rawSimc);
+      setWarbandDiscounts(prepared.warbandDiscounts);
+    } catch (err) {
+      setUserError(err instanceof ApiClientError ? err.message : 'Failed to switch specialization build.');
+    } finally {
+      setSwitchingSpec(false);
     }
   };
 
@@ -163,6 +222,7 @@ export function App() {
       const detail = await api.getSim(id);
       setActiveJob(detail.job);
       setActiveResult(detail.result ?? null);
+      setHistory((prev) => prev.map((h) => (h.id === detail.job.id ? detail.job : h)));
     } catch {
       // Ignore missing history record.
     }
@@ -213,7 +273,9 @@ export function App() {
             rules={rules}
             warbandDiscounts={warbandDiscounts}
             excludedIds={excludedIds}
+            switchingSpec={switchingSpec}
             onToggleBagItem={handleToggleBagItem}
+            onSelectSpec={handleSelectSpec}
           />
 
           <div className="grid-2">

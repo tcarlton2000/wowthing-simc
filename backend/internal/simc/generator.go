@@ -69,14 +69,22 @@ func (s SimSettings) Sanitize() SimSettings {
 	if !allowedFightStyles[out.FightStyle] {
 		out.FightStyle = "Patchwerk"
 	}
-	if out.Targets < 1 {
+	if out.FightStyle == "DungeonSlice" {
+		// Raidbots & SimulationCraft DungeonSlice manage multi-target pulls internally with desired_targets=1 and 360s default length.
 		out.Targets = 1
-	}
-	if out.Targets > 20 {
-		out.Targets = 20
-	}
-	if out.DurationSec < 30 {
-		out.DurationSec = 300
+		if out.DurationSec < 30 {
+			out.DurationSec = 360
+		}
+	} else {
+		if out.Targets < 1 {
+			out.Targets = 1
+		}
+		if out.Targets > 20 {
+			out.Targets = 20
+		}
+		if out.DurationSec < 30 {
+			out.DurationSec = 300
+		}
 	}
 	if out.DurationSec > 1200 {
 		out.DurationSec = 1200
@@ -217,10 +225,14 @@ func GenerateProfilesetSimc(
 	b.WriteString("process_priority=below_normal\n")
 	b.WriteString("profileset_metric=dps\n")
 	b.WriteString("single_actor_batch=1\n")
+	b.WriteString("optimize_expressions=1\n")
 	b.WriteString("report_details=0\n")
+	b.WriteString("buff_uptime_timeline=0\n")
+	b.WriteString("buff_stack_uptime_timeline=0\n")
+	b.WriteString("collect_action_sequence=0\n")
 	b.WriteString(fmt.Sprintf("json2=%s\n", jsonOutputPath))
 
-	// Raid buffs
+	// Raid buffs (matching Raidbots Optimal Raid Buffs)
 	b.WriteString(fmt.Sprintf("override.bloodlust=%d\n", boolInt(s.Bloodlust)))
 	b.WriteString(fmt.Sprintf("override.arcane_intellect=%d\n", boolInt(s.ArcaneIntellect)))
 	b.WriteString(fmt.Sprintf("override.battle_shout=%d\n", boolInt(s.BattleShout)))
@@ -231,6 +243,11 @@ func GenerateProfilesetSimc(
 	b.WriteString(fmt.Sprintf("override.skyfury=%d\n", boolInt(s.Skyfury)))
 	b.WriteString(fmt.Sprintf("override.hunters_mark=%d\n", boolInt(s.HuntersMark)))
 	b.WriteString(fmt.Sprintf("override.bleeding=%d\n", boolInt(s.Bleeding)))
+
+	// Midnight expansion defaults matching Raidbots
+	b.WriteString("midnight.crucible_of_erratic_energies_violence=1\n")
+	b.WriteString("midnight.crucible_of_erratic_energies_sustenance=1\n")
+	b.WriteString("midnight.crucible_of_erratic_energies_predation=1\n")
 
 	b.WriteString("\n")
 	writeHeader(&b, char)

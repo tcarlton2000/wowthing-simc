@@ -24,7 +24,9 @@ interface CharacterOverviewProps {
   rules: SeasonRules | null;
   warbandDiscounts: Record<string, boolean>;
   excludedIds: Set<string>;
+  switchingSpec?: boolean;
   onToggleBagItem: (instanceId: string) => void;
+  onSelectSpec: (specId: number) => void;
 }
 
 export function CharacterOverview({
@@ -32,18 +34,48 @@ export function CharacterOverview({
   rules,
   warbandDiscounts,
   excludedIds,
+  switchingSpec,
   onToggleBagItem,
+  onSelectSpec,
 }: CharacterOverviewProps) {
   const equippedList: Array<[number, GearItem]> = Object.entries(character.equippedItems)
     .map(([slot, item]) => [Number(slot), item] as [number, GearItem])
     .sort((a, b) => a[0] - b[0]);
 
+  const availableSpecs = character.availableSpecs ?? [];
+
   return (
     <section className="card" aria-label="Character Overview">
-      <h2>
-        2. {character.name} — {character.specName} {character.className} ({character.realmName}-
-        {character.region.toUpperCase()})
-      </h2>
+      <div className="form-row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+        <h2 style={{ margin: 0 }}>
+          2. {character.name} — {character.specName} {character.className} ({character.realmName}-
+          {character.region.toUpperCase()})
+        </h2>
+
+        {availableSpecs.length > 0 && (
+          <div className="field" style={{ maxWidth: 340, flex: '0 1 340px' }}>
+            <label htmlFor="spec-build-select">Spec &amp; Hero Talent Build</label>
+            <select
+              id="spec-build-select"
+              value={character.activeSpecId}
+              disabled={switchingSpec}
+              onChange={(e) => onSelectSpec(Number(e.target.value))}
+            >
+              {availableSpecs.map((sp) => {
+                const heroLabel = sp.heroTreeName ? ` — ${sp.heroTreeName}` : '';
+                const activeTag = sp.isActive ? ' (Active)' : '';
+                return (
+                  <option key={sp.specId} value={sp.specId}>
+                    {sp.specName}
+                    {heroLabel}
+                    {activeTag}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        )}
+      </div>
 
       {character.warnings?.map((w, i) => (
         <div key={i} className="banner warn" role="status">

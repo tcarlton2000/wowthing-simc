@@ -124,6 +124,17 @@ func (c *Client) HasBattleNet() bool {
 	return c != nil && c.talentResolver != nil && c.talentResolver.HasBattleNet()
 }
 
+// FetchArmorySpecializations fetches all specs and Hero Talent tree names from Blizzard WoW Armory API.
+func (c *Client) FetchArmorySpecializations(ctx context.Context, char *CharacterProfile) (int, []SpecBuild, error) {
+	if char == nil {
+		return 0, nil, fmt.Errorf("character is nil")
+	}
+	if !c.HasBattleNet() {
+		return 0, nil, fmt.Errorf("Battle.net Armory credentials are not configured")
+	}
+	return c.talentResolver.FetchBattleNetSpecs(ctx, char.Region, char.RealmSlug, char.Name)
+}
+
 // FetchArmoryTalents fetches the character's live talent loadout directly from Blizzard WoW Armory API.
 func (c *Client) FetchArmoryTalents(ctx context.Context, char *CharacterProfile) error {
 	if char == nil {
