@@ -412,19 +412,37 @@ func (s *Server) ensureValidTalents(ctx context.Context, char *wowthing.Characte
 		}
 	}
 
-	// Step 2b: Reconstruct class_talents/spec_talents/hero_talents from raw wowthing TalentNodes against live simc talent definitions.
+	// Step 2b: Reconstruct class_talents/spec_talents/hero_talents from raw wowthing TalentNodes against live simc talent definitions,
+	// and validate the converted profile against bundled simc before accepting it!
 	if len(char.TalentNodes) > 0 {
 		clsT, specT, heroT, matched, skipped, convErr := s.runner.ConvertNodesToSimcTalents(
 			ctx, char.ClassSlug, char.ActiveSpecID, char.TalentNodes,
 		)
 		if convErr == nil && matched > 0 {
-			char.FallbackClassTalents = clsT
-			char.FallbackSpecTalents = specT
-			char.FallbackHeroTalents = heroT
-			char.TalentSource = "wowthing-nodes"
-			char.Warnings = append(char.Warnings,
-				fmt.Sprintf("Talent hash in wowthing.org is from an earlier WoW patch (%v). Automatically converted %d selected talent nodes (%d removed/changed skipped) to current SimulationCraft format.", valErr, matched, skipped))
-			return
+			candidate := *char
+			candidate.FallbackClassTalents = clsT
+			candidate.FallbackSpecTalents = specT
+			candidate.FallbackHeroTalents = heroT
+			if s.runner.ValidateTalentHash(ctx, candidate) == nil {
+				char.FallbackClassTalents = clsT
+				char.FallbackSpecTalents = specT
+				char.FallbackHeroTalents = heroT
+				char.TalentSource = "wowthing-nodes"
+				char.Warnings = append(char.Warnings,
+					fmt.Sprintf("Talent hash in wowthing.org is from an earlier WoW patch (%v). Automatically converted %d selected talent nodes (%d removed/changed skipped) to current SimulationCraft format.", valErr, matched, skipped))
+				return
+			}
+			// If incomplete Hero Talent tree rejected by simc (e.g. Found 9, expected 13), retry with class+spec talents only.
+			candidate.FallbackHeroTalents = ""
+			if (clsT != "" || specT != "") && s.runner.ValidateTalentHash(ctx, candidate) == nil {
+				char.FallbackClassTalents = clsT
+				char.FallbackSpecTalents = specT
+				char.FallbackHeroTalents = ""
+				char.TalentSource = "wowthing-nodes"
+				char.Warnings = append(char.Warnings,
+					fmt.Sprintf("Talent hash in wowthing.org is from an earlier WoW patch (%v). Converted %d class/spec talent nodes; omitted incomplete pre-patch Hero Talent tree so SimulationCraft runs cleanly. Log in and sync WoWthing for exact Hero Talents.", valErr, matched))
+				return
+			}
 		}
 	}
 

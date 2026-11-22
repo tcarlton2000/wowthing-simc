@@ -21,10 +21,13 @@ type SimSettings struct {
 	ArcaneIntellect bool   `json:"arcaneIntellect"`
 	BattleShout    bool    `json:"battleShout"`
 	Fortitude      bool    `json:"fortitude"`
-	MarkOfTheWild  bool    `json:"markOfTheWild"`
-	ChaosBrand     bool    `json:"chaosBrand"`
-	MysticTouch    bool    `json:"mysticTouch"`
-	Flask          string  `json:"flask"`          // empty or simc flask name
+	MarkOfTheWild   bool    `json:"markOfTheWild"`
+	ChaosBrand      bool    `json:"chaosBrand"`
+	MysticTouch     bool    `json:"mysticTouch"`
+	Skyfury         bool    `json:"skyfury"`
+	HuntersMark     bool    `json:"huntersMark"`
+	Bleeding        bool    `json:"bleeding"`
+	Flask           string  `json:"flask"`          // empty or simc flask name
 	Food           string  `json:"food"`           // empty or simc food name
 	AugmentRune    bool    `json:"augmentRune"`
 	Potion         string  `json:"potion"`         // empty or simc potion name
@@ -44,6 +47,9 @@ func DefaultSimSettings() SimSettings {
 		MarkOfTheWild:   true,
 		ChaosBrand:      true,
 		MysticTouch:     true,
+		Skyfury:         true,
+		HuntersMark:     true,
+		Bleeding:        true,
 	}
 }
 
@@ -222,6 +228,9 @@ func GenerateProfilesetSimc(
 	b.WriteString(fmt.Sprintf("override.mark_of_the_wild=%d\n", boolInt(s.MarkOfTheWild)))
 	b.WriteString(fmt.Sprintf("override.chaos_brand=%d\n", boolInt(s.ChaosBrand)))
 	b.WriteString(fmt.Sprintf("override.mystic_touch=%d\n", boolInt(s.MysticTouch)))
+	b.WriteString(fmt.Sprintf("override.skyfury=%d\n", boolInt(s.Skyfury)))
+	b.WriteString(fmt.Sprintf("override.hunters_mark=%d\n", boolInt(s.HuntersMark)))
+	b.WriteString(fmt.Sprintf("override.bleeding=%d\n", boolInt(s.Bleeding)))
 
 	b.WriteString("\n")
 	writeHeader(&b, char)

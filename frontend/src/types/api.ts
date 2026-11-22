@@ -138,6 +138,9 @@ export interface SimSettings {
   markOfTheWild: boolean;
   chaosBrand: boolean;
   mysticTouch: boolean;
+  skyfury: boolean;
+  huntersMark: boolean;
+  bleeding: boolean;
   flask: string;
   food: string;
   augmentRune: boolean;

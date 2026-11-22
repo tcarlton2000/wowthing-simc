@@ -18,12 +18,13 @@ import (
 
 // SimcTalentDef represents a single talent definition parsed from `simc spell_query=talent.class=<cls>`.
 type SimcTalentDef struct {
-	EntryID int
-	NodeID  int
-	SpellID int
-	SpecID  int
-	MaxRank int
-	Tree    string // "class", "spec", "hero", "selection"
+	EntryID   int
+	NodeID    int
+	SpellID   int
+	SpecID    int
+	SubtreeID int
+	MaxRank   int
+	Tree      string // "class", "spec", "hero", "selection"
 }
 
 var (
@@ -33,9 +34,12 @@ var (
 )
 
 // ValidateTalentHash runs a fast (~30ms) dry-check with the bundled simc binary to verify
-// that char.TalentLoadoutCode is accepted by the current SimulationCraft patch's talent tree.
+// that the character's talent configuration initializes cleanly without simc errors
+// (including stale pre-patch hashes, invalid hero trees, or deactivated players).
 func (r *Runner) ValidateTalentHash(ctx context.Context, char wowthing.CharacterProfile) error {
-	if strings.TrimSpace(char.TalentLoadoutCode) == "" {
+	hasHash := strings.TrimSpace(char.TalentLoadoutCode) != ""
+	hasFallback := char.FallbackClassTalents != "" || char.FallbackSpecTalents != "" || char.FallbackHeroTalents != ""
+	if !hasHash && !hasFallback {
 		return nil
 	}
 	if _, err := exec.LookPath(r.SimcBin); err != nil {
@@ -50,11 +54,14 @@ func (r *Runner) ValidateTalentHash(ctx context.Context, char wowthing.Character
 	defer os.RemoveAll(tmpDir)
 
 	var b strings.Builder
-	probe := char
-	probe.FallbackClassTalents = ""
-	probe.FallbackSpecTalents = ""
-	probe.FallbackHeroTalents = ""
-	writeHeader(&b, probe)
+	writeHeader(&b, char)
+	// Include equipped weapons so melee/tank specs (e.g. Brewmaster Monk) don't fail weaponless init check.
+	for _, slot := range []int{wowthing.SlotMainHand, wowthing.SlotOffHand} {
+		if it, ok := char.EquippedItems[slot]; ok && it.ItemID > 0 {
+			b.WriteString(formatItemLine(wowthing.SlotName(slot), it.ItemID, it.Name, it.BonusIDs, it.EnchantmentIDs, it.GemIDs, it.CraftedStats, it.Context, 0))
+			b.WriteString("\n")
+		}
+	}
 	b.WriteString("iterations=1\nmax_time=10\nreport_details=0\n")
 
 	inputPath := filepath.Join(tmpDir, "validate.simc")
@@ -72,12 +79,13 @@ func (r *Runner) ValidateTalentHash(ctx context.Context, char wowthing.Character
 
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderrBuf.String())
-		// Only treat explicit talent/hash initialization errors as invalid talent hash.
 		lower := strings.ToLower(msg)
 		if strings.Contains(lower, "hash") ||
 			strings.Contains(lower, "talent") ||
 			strings.Contains(lower, "choice node") ||
-			strings.Contains(lower, "trait") {
+			strings.Contains(lower, "trait") ||
+			strings.Contains(lower, "hero talent") ||
+			strings.Contains(lower, "no active players") {
 			return fmt.Errorf("%s", errorLine(msg))
 		}
 	}
@@ -123,7 +131,9 @@ func (r *Runner) ConvertNodesToSimcTalents(
 		}
 	}
 
-	var classParts, specParts, heroParts []string
+	var classParts, specParts []string
+	var matchedHeroDefs []SimcTalentDef
+	matchedHeroRanks := make(map[int]int) // entryID -> rank
 	seenEntry := make(map[int]bool, len(nodes))
 
 	for _, n := range nodes {
@@ -167,16 +177,87 @@ func (r *Runner) ConvertNodesToSimcTalents(
 		case "spec":
 			specParts = append(specParts, token)
 		case "hero":
-			heroParts = append(heroParts, token)
+			matchedHeroDefs = append(matchedHeroDefs, def)
+			matchedHeroRanks[def.EntryID] = rank
 		}
 		matched++
 	}
+
+	// Build a coherent Hero Talent tree from the dominant SubtreeID, auto-filling unselected nodes
+	// in that subtree so Midnight's 13-point Hero Tree requirement doesn't deactivate the player in simc.
+	heroParts := buildCompleteHeroTree(matchedHeroDefs, matchedHeroRanks, defs)
 
 	if matched == 0 {
 		return "", "", "", 0, skipped, fmt.Errorf("no talent nodes matched current SimulationCraft definitions")
 	}
 
 	return strings.Join(classParts, "/"), strings.Join(specParts, "/"), strings.Join(heroParts, "/"), matched, skipped, nil
+}
+
+func buildCompleteHeroTree(matched []SimcTalentDef, ranks map[int]int, allDefs []SimcTalentDef) []string {
+	if len(matched) == 0 {
+		return nil
+	}
+	// Pick dominant hero SubtreeID among matched hero talents.
+	subtreeCounts := make(map[int]int)
+	bestSubtree := 0
+	bestCount := 0
+	for _, d := range matched {
+		if d.SubtreeID <= 0 {
+			continue
+		}
+		subtreeCounts[d.SubtreeID]++
+		if subtreeCounts[d.SubtreeID] > bestCount {
+			bestCount = subtreeCounts[d.SubtreeID]
+			bestSubtree = d.SubtreeID
+		}
+	}
+
+	var parts []string
+	usedNodes := make(map[int]bool)
+	totalPoints := 0
+
+	for _, d := range matched {
+		if bestSubtree > 0 && d.SubtreeID != bestSubtree {
+			continue
+		}
+		if usedNodes[d.NodeID] {
+			continue
+		}
+		r := ranks[d.EntryID]
+		if r <= 0 {
+			r = 1
+		}
+		usedNodes[d.NodeID] = true
+		totalPoints += r
+		parts = append(parts, fmt.Sprintf("%d:%d", d.EntryID, r))
+	}
+
+	// Fill any remaining unselected nodes in the same hero SubtreeID up to 13 points.
+	if bestSubtree > 0 && totalPoints < 13 {
+		for _, d := range allDefs {
+			if d.Tree != "hero" || d.SubtreeID != bestSubtree || usedNodes[d.NodeID] {
+				continue
+			}
+			r := d.MaxRank
+			if r <= 0 {
+				r = 1
+			}
+			if totalPoints+r > 13 {
+				r = 13 - totalPoints
+			}
+			if r <= 0 {
+				break
+			}
+			usedNodes[d.NodeID] = true
+			totalPoints += r
+			parts = append(parts, fmt.Sprintf("%d:%d", d.EntryID, r))
+			if totalPoints >= 13 {
+				break
+			}
+		}
+	}
+	return parts
 }
 
 func (r *Runner) loadClassTalentDefs(ctx context.Context, classSlug string) ([]SimcTalentDef, error) {
@@ -251,6 +332,8 @@ func parseSpellQueryTalents(output string) []SimcTalentDef {
 			cur.SpellID, _ = strconv.Atoi(val)
 		case "Max Rank":
 			cur.MaxRank, _ = strconv.Atoi(val)
+		case "Subtree":
+			cur.SubtreeID, _ = strconv.Atoi(val)
 		case "Tree":
 			// e.g. "class (1)", "spec (2)", "hero (3)", "selection (4)"
 			if sp := strings.IndexByte(val, ' '); sp > 0 {

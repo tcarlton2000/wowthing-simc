@@ -164,6 +164,9 @@ export function SimConfigurator({
             ['markOfTheWild', 'Mark of the Wild'],
             ['chaosBrand', 'Chaos Brand'],
             ['mysticTouch', 'Mystic Touch'],
+            ['skyfury', 'Skyfury'],
+            ['huntersMark', "Hunter's Mark"],
+            ['bleeding', 'Bleeding'],
             ['augmentRune', 'Augment Rune'],
           ] as const
         ).map(([key, label]) => (

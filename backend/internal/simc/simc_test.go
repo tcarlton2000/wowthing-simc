@@ -294,6 +294,32 @@ Spell        : 428514
 			t.Fatalf("missing %q in generated simc:\n%s", want, out)
 		}
 	}
+
+	// Verify buildCompleteHeroTree fills missing nodes from the active hero Subtree up to 13 points.
+	allDefs := make([]SimcTalentDef, 0, 14)
+	for i := 0; i < 13; i++ {
+		allDefs = append(allDefs, SimcTalentDef{
+			EntryID: 125000 + i, NodeID: 101200 + i, SubtreeID: 66, MaxRank: 1, Tree: "hero",
+		})
+	}
+	// Extra node from another hero subtree (must NOT be mixed in!)
+	allDefs = append(allDefs, SimcTalentDef{
+		EntryID: 126000, NodeID: 102000, SubtreeID: 64, MaxRank: 1, Tree: "hero",
+	})
+	matchedHero := allDefs[:9]
+	ranks := map[int]int{}
+	for _, d := range matchedHero {
+		ranks[d.EntryID] = 1
+	}
+	completed := buildCompleteHeroTree(matchedHero, ranks, allDefs)
+	if len(completed) != 13 {
+		t.Fatalf("expected 13 completed hero talents from subtree 66, got %d: %v", len(completed), completed)
+	}
+	for _, tok := range completed {
+		if strings.HasPrefix(tok, "126000:") {
+			t.Fatalf("mixed node from different hero subtree 64 into subtree 66: %v", completed)
+		}
+	}
 }
 
 func TestRegression_NoNegativeDPS_NoTrinketDowngrade_MaxFreeOffhand(t *testing.T) {
@@ -407,6 +433,17 @@ exit 0
 	}
 	if res.Winning.CandidateID != "baseline" || res.Winning.DPSDelta < 0 || len(res.Winning.Swaps) != 0 {
 		t.Fatalf("expected baseline winner with 0 delta and 0 swaps when candidates lose DPS, got %+v", res.Winning)
+	}
+
+	// Verify unordered trinket/ring pair alignment: higher-ilvl eq-14 (305) stays in SlotTrinket2 and
+	// lower-ilvl eq-13 (292) stays in SlotTrinket1 (zero phantom slot-shuffling swaps!).
+	for _, cand := range gen.Candidates {
+		if cand.Slots[wowthing.SlotTrinket1].BaseItem.InstanceID != "eq-13" ||
+			cand.Slots[wowthing.SlotTrinket2].BaseItem.InstanceID != "eq-14" {
+			t.Fatalf("expected equipped trinkets to stay in their original slots (eq-13 in trinket1, eq-14 in trinket2), got t1=%s t2=%s",
+				cand.Slots[wowthing.SlotTrinket1].BaseItem.InstanceID,
+				cand.Slots[wowthing.SlotTrinket2].BaseItem.InstanceID)
+		}
 	}
 }
 

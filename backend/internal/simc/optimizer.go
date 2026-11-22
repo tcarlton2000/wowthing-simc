@@ -332,11 +332,14 @@ func GenerateLegalLoadoutsWithScores(
 		groups = append(groups, choices)
 	}
 
-	// Rings (unordered pairs; two copies of a non-unique ring can be worn so don't deduplicate by ItemID)
+	// Rings (unordered pairs; align slots with currently equipped rings to avoid phantom swaps)
 	ringPool := pruneDominatedVariants(variantsByInvType[wowthing.InvFinger], false)
 	ringPool = applyPairPoolCap(ringPool,
 		char.EquippedItems[wowthing.SlotRing1], char.EquippedItems[wowthing.SlotRing2], opts.Mode, 5, variantDPS)
-	if ringPairs := buildUnorderedPairs(wowthing.SlotRing1, wowthing.SlotRing2, ringPool); len(ringPairs) > 0 {
+	if ringPairs := buildUnorderedPairs(
+		wowthing.SlotRing1, wowthing.SlotRing2, ringPool,
+		char.EquippedItems[wowthing.SlotRing1], char.EquippedItems[wowthing.SlotRing2],
+	); len(ringPairs) > 0 {
 		choices := make([]slotChoice, 0, len(ringPairs))
 		for _, p := range ringPairs {
 			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS)})
@@ -344,11 +347,14 @@ func GenerateLegalLoadoutsWithScores(
 		groups = append(groups, choices)
 	}
 
-	// Trinkets (unordered pairs; trinkets are unique-equipped by ItemID, so strictly lower-ilvl copies are dominated)
+	// Trinkets (unordered pairs; align slots with currently equipped trinkets to avoid phantom swaps)
 	trinketPool := pruneDominatedVariants(variantsByInvType[wowthing.InvTrinket], true)
 	trinketPool = applyPairPoolCap(trinketPool,
 		char.EquippedItems[wowthing.SlotTrinket1], char.EquippedItems[wowthing.SlotTrinket2], opts.Mode, 5, variantDPS)
-	if trinketPairs := buildUnorderedPairs(wowthing.SlotTrinket1, wowthing.SlotTrinket2, trinketPool); len(trinketPairs) > 0 {
+	if trinketPairs := buildUnorderedPairs(
+		wowthing.SlotTrinket1, wowthing.SlotTrinket2, trinketPool,
+		char.EquippedItems[wowthing.SlotTrinket1], char.EquippedItems[wowthing.SlotTrinket2],
+	); len(trinketPairs) > 0 {
 		choices := make([]slotChoice, 0, len(trinketPairs))
 		for _, p := range trinketPairs {
 			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS)})
@@ -377,82 +383,137 @@ func GenerateLegalLoadoutsWithScores(
 		})
 	}
 
-	// Iteratively tighten per-group fanout if Cartesian product is huge so ALL slots stay represented
-	// (instead of exhausting DFS budget inside the last 2 slots).
+	// Iteratively tighten per-group fanout if Cartesian product is huge so ALL slots stay represented.
 	rawSpace := calcGroupProduct(groups)
 	pruned := false
 	pruneReason := ""
 	if rawSpace > maxCombos*2 {
 		pruned = true
-		for capVal := 3; capVal >= 2 && calcGroupProduct(groups) > maxCombos*2; capVal-- {
+		for capVal := 3; capVal >= 2 && calcGroupProduct(groups) > maxCombos*4; capVal-- {
 			for gi := range groups {
 				if len(groups[gi]) > capVal {
 					groups[gi] = keepBaselineAndTop(groups[gi], char.EquippedItems, capVal)
 				}
 			}
 		}
-		// If still larger than maxCombos*2, freeze lowest-variance non-trinket/non-weapon single slots to their #1 DPS choice.
-		for gi := 0; gi < len(groups) && calcGroupProduct(groups) > maxCombos*2; gi++ {
-			if len(groups[gi]) > 1 && isSingleArmorGroup(groups[gi]) {
-				groups[gi] = groups[gi][:1]
-			}
-		}
-		pruneReason = fmt.Sprintf("Large search space (%d combinations) smart-pruned using per-slot screening to top %d cross-slot candidates.", rawSpace, maxCombos)
+		pruneReason = fmt.Sprintf("Large search space (%d combinations) smart-pruned via Stage 0 per-slot screening and top-%d beam search.", rawSpace, maxCombos)
 	}
 
-	// DFS enumeration enforcing global uniqueness (embellishments <= 2, limit categories, unique items)
-	// and shared crest+gold budget simultaneously.
-	candidates := make([]CandidateLoadout, 0, minInt(maxCombos, rawSpace))
-	current := make(map[int]upgrades.UpgradedItem, 16)
+	// Best-first beam enumeration across slot groups (replaces blind DFS so later branches like
+	// alternate ring/trinket/weapon pairings are never truncated before being explored).
+	type partialLoadout struct {
+		slots      map[int]upgrades.UpgradedItem
+		scoreDPS   float64
+		scoreIlvl  int
+		goldCost   int64
+		isBaseline bool
+	}
 
-	var dfs func(idx int)
-	dfs = func(idx int) {
+	beamLimit := maxCombos * 2
+	if beamLimit < 200 {
+		beamLimit = 200
+	}
+
+	beam := []partialLoadout{{
+		slots:      make(map[int]upgrades.UpgradedItem, 16),
+		isBaseline: true,
+	}}
+
+	for _, group := range groups {
+		if len(group) == 0 {
+			continue
+		}
+		nextBeam := make([]partialLoadout, 0, minInt(len(beam)*len(group), beamLimit*2))
+		for _, partial := range beam {
+			for _, choice := range group {
+				merged := make(map[int]upgrades.UpgradedItem, len(partial.slots)+len(choice.assignments))
+				for s, u := range partial.slots {
+					merged[s] = u
+				}
+				choiceGold := partial.goldCost
+				choiceBaseline := partial.isBaseline
+				for s, u := range choice.assignments {
+					merged[s] = u
+					choiceGold += u.GoldCost
+					if choiceBaseline {
+						eq, ok := char.EquippedItems[s]
+						if !ok || eq.InstanceID != u.BaseItem.InstanceID || u.TargetItemLvl != eq.ItemLevel {
+							choiceBaseline = false
+						}
+					}
+				}
+				if choiceGold > char.Gold || !isPartialLegalityOK(merged) {
+					continue
+				}
+				nextBeam = append(nextBeam, partialLoadout{
+					slots:      merged,
+					scoreDPS:   partial.scoreDPS + choice.scoreDPS,
+					scoreIlvl:  partial.scoreIlvl + choice.scoreIlvl,
+					goldCost:   choiceGold,
+					isBaseline: choiceBaseline,
+				})
+			}
+		}
+		if len(nextBeam) > beamLimit {
+			pruned = true
+			sort.SliceStable(nextBeam, func(i, j int) bool {
+				if nextBeam[i].scoreDPS != nextBeam[j].scoreDPS {
+					return nextBeam[i].scoreDPS > nextBeam[j].scoreDPS
+				}
+				return nextBeam[i].scoreIlvl > nextBeam[j].scoreIlvl
+			})
+			trimmed := make([]partialLoadout, 0, beamLimit)
+			hasBase := false
+			for _, p := range nextBeam {
+				if len(trimmed) < beamLimit {
+					trimmed = append(trimmed, p)
+					if p.isBaseline {
+						hasBase = true
+					}
+				} else if !hasBase && p.isBaseline {
+					trimmed[len(trimmed)-1] = p
+					hasBase = true
+					break
+				}
+			}
+			nextBeam = trimmed
+		}
+		beam = nextBeam
+		if len(beam) == 0 {
+			break
+		}
+	}
+
+	// Finalize legal, budget-feasible candidates sorted by Stage 0 estimated DPS / ilvl.
+	sort.SliceStable(beam, func(i, j int) bool {
+		if beam[i].scoreDPS != beam[j].scoreDPS {
+			return beam[i].scoreDPS > beam[j].scoreDPS
+		}
+		return beam[i].scoreIlvl > beam[j].scoreIlvl
+	})
+
+	candidates := make([]CandidateLoadout, 0, minInt(maxCombos, len(beam)))
+	for _, p := range beam {
 		if len(candidates) >= maxCombos {
 			pruned = true
 			if pruneReason == "" {
-				pruneReason = fmt.Sprintf("Capped candidate loadouts at %d combinations (raw search space %d).", maxCombos, rawSpace)
+				pruneReason = fmt.Sprintf("Selected top %d combinations via beam search (raw search space %d).", maxCombos, rawSpace)
 			}
-			return
+			break
 		}
-		if idx == len(groups) {
-			if !isLoadoutGloballyLegal(current) {
-				return
-			}
-			budget := upgrades.CheckLoadoutBudget(current, opts.Mode, rules, char.Gold, char.Currencies)
-			if !budget.Affordable {
-				return
-			}
-			snapshot := make(map[int]upgrades.UpgradedItem, len(current))
-			for k, v := range current {
-				snapshot[k] = v
-			}
-			candidates = append(candidates, CandidateLoadout{
-				ID:     fmt.Sprintf("c_%d", len(candidates)+1),
-				Slots:  snapshot,
-				Budget: budget,
-			})
-			return
+		if !isLoadoutGloballyLegal(p.slots) {
+			continue
 		}
-
-		for _, choice := range groups[idx] {
-			// Apply slot assignments
-			for s, u := range choice.assignments {
-				current[s] = u
-			}
-			// Early partial legality & gold check to prune impossible subtrees immediately.
-			if partialGoldCost(current) <= char.Gold && isPartialLegalityOK(current) {
-				dfs(idx + 1)
-			}
-			for s := range choice.assignments {
-				delete(current, s)
-			}
-			if len(candidates) >= maxCombos {
-				return
-			}
+		budget := upgrades.CheckLoadoutBudget(p.slots, opts.Mode, rules, char.Gold, char.Currencies)
+		if !budget.Affordable {
+			continue
 		}
+		candidates = append(candidates, CandidateLoadout{
+			ID:     fmt.Sprintf("c_%d", len(candidates)+1),
+			Slots:  p.slots,
+			Budget: budget,
+		})
 	}
-
-	dfs(0)
 
 	return GenerationResult{
 		Candidates:       candidates,
@@ -593,11 +654,14 @@ func applyPairPoolCap(
 	return out
 }
 
-func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem) []map[int]upgrades.UpgradedItem {
+func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem) []map[int]upgrades.UpgradedItem {
 	if len(pool) == 0 {
 		return nil
 	}
 	if len(pool) == 1 {
+		if pool[0].BaseItem.InstanceID == eq2.InstanceID && eq2.InstanceID != "" {
+			return []map[int]upgrades.UpgradedItem{{slot2: pool[0]}}
+		}
 		return []map[int]upgrades.UpgradedItem{{slot1: pool[0]}}
 	}
 	var pairs []map[int]upgrades.UpgradedItem
@@ -612,9 +676,15 @@ func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem) []map[i
 			if a.BaseItem.ItemID == b.BaseItem.ItemID && (a.BaseItem.Unique == 1 || slot1 == wowthing.SlotTrinket1) {
 				continue
 			}
+			// Preserve existing equipped slot assignment so unchanged rings/trinkets never swap slots!
+			s1, s2 := a, b
+			if (eq2.InstanceID != "" && a.BaseItem.InstanceID == eq2.InstanceID) ||
+				(eq1.InstanceID != "" && b.BaseItem.InstanceID == eq1.InstanceID) {
+				s1, s2 = b, a
+			}
 			pairs = append(pairs, map[int]upgrades.UpgradedItem{
-				slot1: a,
-				slot2: b,
+				slot1: s1,
+				slot2: s2,
 			})
 		}
 	}
