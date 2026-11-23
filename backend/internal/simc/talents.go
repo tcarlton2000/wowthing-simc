@@ -74,12 +74,14 @@ func (r *Runner) ValidateTalentHash(ctx context.Context, char wowthing.Character
 
 	cmd := exec.CommandContext(valCtx, r.SimcBin, inputPath)
 	cmd.Dir = tmpDir
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	var combinedBuf bytes.Buffer
+	cmd.Stdout = &combinedBuf
+	cmd.Stderr = &combinedBuf
 
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderrBuf.String())
-		lower := strings.ToLower(msg)
+	runErr := cmd.Run()
+	msg := strings.TrimSpace(combinedBuf.String())
+	lower := strings.ToLower(msg)
+	if runErr != nil || strings.Contains(lower, "error:") {
 		if strings.Contains(lower, "hash") ||
 			strings.Contains(lower, "talent") ||
 			strings.Contains(lower, "choice node") ||
@@ -261,7 +263,7 @@ func buildCompleteHeroTree(matched []SimcTalentDef, ranks map[int]int, allDefs [
 }
 
 func (r *Runner) loadClassTalentDefs(ctx context.Context, classSlug string) ([]SimcTalentDef, error) {
-	cls := sanitizeSimcToken(classSlug)
+	cls := sanitizeSimcToken(wowthing.NormalizeSimcClassSlug(classSlug))
 	if cls == "" {
 		return nil, fmt.Errorf("missing class slug for talent query")
 	}

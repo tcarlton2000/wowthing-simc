@@ -662,9 +662,6 @@ func TestRegression_BrewmasterPrimaryStatWeapons_2HvsDWScore_UniqueRings(t *test
 		"desired_targets=1",
 		"max_time=360",
 		"optimize_expressions=1",
-		"midnight.crucible_of_erratic_energies_violence=1",
-		"midnight.crucible_of_erratic_energies_sustenance=1",
-		"midnight.crucible_of_erratic_energies_predation=1",
 	} {
 		if !strings.Contains(simcText, want) {
 			t.Fatalf("expected Raidbots-matching option %q in generated simc", want)
@@ -767,4 +764,117 @@ exit 0
 		t.Fatalf("expected Mistweaver modelName, got %q", res.ModelName)
 	}
 }
+
+func TestRunner_ExitZeroMissingReportDiagnosticsAndBisection(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Case A: Baseline exits 0 with an Initialization error and does not write report.json.
+	// Runner must surface the actual simc diagnostic instead of "no such file or directory".
+	baselineFailSimc := filepath.Join(tmpDir, "simc-baseline-init-err")
+	scriptA := `#!/bin/sh
+echo "Error: Initialization error: Player 'Andazari': Player Andazari has no weapon equipped in the Main-Hand slot." >&2
+exit 0
+`
+	if err := os.WriteFile(baselineFailSimc, []byte(scriptA), 0o755); err != nil {
+		t.Fatalf("write mock simc A: %v", err)
+	}
+	char := sampleCharacter()
+	char.Name = "Andazari"
+	runnerA := &Runner{SimcBin: baselineFailSimc, Threads: 2, Timeout: 10 * time.Second}
+	_, err := runnerA.RunOptimization(context.Background(), char, upgrades.DefaultMidnightSeason2Rules(), DefaultSimSettings(), OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 10,
+	}, nil)
+	if err == nil {
+		t.Fatal("expected RunOptimization to fail when simc exits 0 without report.json")
+	}
+	if !strings.Contains(err.Error(), "Initialization error") || !strings.Contains(err.Error(), "no weapon equipped") {
+		t.Fatalf("expected surfaced simc init error, got: %v", err)
+	}
+
+	// Case B: Baseline succeeds, but one specific bag item causes simc to exit 0 without report.json.
+	// Runner must bisect, skip only the bad item with a warning, and finish cleanly.
+	profilesetFailSimc := filepath.Join(tmpDir, "simc-profileset-init-err")
+	scriptB := `#!/bin/sh
+INPUT="$1"
+JSON_OUT=$(grep '^json2=' "$INPUT" | sed 's/^json2=//')
+if grep -q 'id=999999' "$INPUT"; then
+  echo "Error: Initialization error: Profileset item id=999999 invalid." >&2
+  exit 0
+fi
+PROFILESETS=$(grep '^profileset\."' "$INPUT" | sed 's/^profileset\."\([^"]*\)".*/\1/' | sort -u)
+RESULTS=""
+SEP=""
+for ps in $PROFILESETS; do
+  RESULTS="${RESULTS}${SEP}{\"name\":\"${ps}\",\"mean\":155000.0}"
+  SEP=","
+done
+cat > "$JSON_OUT" <<EOF
+{"sim":{"players":[{"name":"Andazari","collected_data":{"dps":{"mean":150000.0}}}],"profilesets":{"results":[${RESULTS}]}}}
+EOF
+exit 0
+`
+	if err := os.WriteFile(profilesetFailSimc, []byte(scriptB), 0o755); err != nil {
+		t.Fatalf("write mock simc B: %v", err)
+	}
+	charB := sampleCharacter()
+	charB.Name = "Andazari"
+	charB.BagItems = append(charB.BagItems,
+		wowthing.GearItem{
+			InstanceID: "bag-good-helm", Source: "bag", Slot: 2,
+			ItemID: 271520, Name: "Good Helm", ItemLevel: 300,
+			InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		},
+		wowthing.GearItem{
+			InstanceID: "bag-bad-helm", Source: "bag", Slot: 3,
+			ItemID: 999999, Name: "Broken Helm", ItemLevel: 305,
+			InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		},
+	)
+	runnerB := &Runner{SimcBin: profilesetFailSimc, Threads: 2, Timeout: 10 * time.Second}
+	res, err := runnerB.RunOptimization(context.Background(), charB, upgrades.DefaultMidnightSeason2Rules(), DefaultSimSettings(), OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 20,
+	}, nil)
+	if err != nil {
+		t.Fatalf("expected bisection to recover from bad profileset item, got err: %v", err)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatalf("expected warning about skipped Broken Helm candidate, got none")
+	}
+	if res.Winning.MeanDPS != 155000.0 {
+		t.Fatalf("expected Good Helm candidate to win with 155000 DPS, got %.1f", res.Winning.MeanDPS)
+	}
+
+	// Case C: ValidateTalentHash catches exit-0 talent parse errors printed to stdout/stderr.
+	talentErrSimc := filepath.Join(tmpDir, "simc-talent-err")
+	scriptC := `#!/bin/sh
+echo "Error: Player 'Andazari': Failed to parse talent loadout hash."
+exit 0
+`
+	if err := os.WriteFile(talentErrSimc, []byte(scriptC), 0o755); err != nil {
+		t.Fatalf("write mock simc C: %v", err)
+	}
+	charC := sampleCharacter()
+	charC.TalentLoadoutCode = "INVALID_HASH"
+	runnerC := &Runner{SimcBin: talentErrSimc, Threads: 1, Timeout: 10 * time.Second}
+	if err := runnerC.ValidateTalentHash(context.Background(), charC); err == nil {
+		t.Fatal("expected ValidateTalentHash to return error on exit-0 talent parse error")
+	}
+
+	// Case D: Death Knight / Demon Hunter / Scourge slugs normalize to valid SimulationCraft keywords.
+	dk := sampleCharacter()
+	dk.Name = "Andazari"
+	dk.ClassSlug = "death_knight"
+	dk.RaceSlug = "scourge"
+	dk.SpecSlug = "blood"
+	dkSimc := GenerateRawRaidbotsSimc(dk)
+	if !strings.Contains(dkSimc, "deathknight=\"Andazari\"\n") {
+		t.Fatalf("expected deathknight actor keyword in generated simc, got:\n%s", dkSimc)
+	}
+	if !strings.Contains(dkSimc, "race=undead\n") {
+		t.Fatalf("expected race=undead in generated simc, got:\n%s", dkSimc)
+	}
+}
+
 

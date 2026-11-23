@@ -462,11 +462,11 @@ func parseCharacterArray(
 		}
 		if cls, ok := staticMeta.Classes[classID]; ok {
 			char.ClassName = cls.Name
-			char.ClassSlug = simcSlug(cls.Slug)
+			char.ClassSlug = NormalizeSimcClassSlug(cls.Slug)
 		}
 		if race, ok := staticMeta.Races[raceID]; ok {
 			char.RaceName = race.Name
-			char.RaceSlug = simcSlug(race.Slug)
+			char.RaceSlug = NormalizeSimcRaceSlug(race.Slug)
 		}
 		if spec, ok := staticMeta.Specializations[activeSpecID]; ok {
 			char.SpecName = spec.Name
@@ -801,6 +801,45 @@ func simcSlug(s string) string {
 	s = strings.ReplaceAll(s, " ", "_")
 	s = strings.ReplaceAll(s, "'", "")
 	return s
+}
+
+// NormalizeSimcClassSlug converts WoW / wowthing class slugs (e.g. "death-knight", "demon-hunter")
+// to exact SimulationCraft actor class keywords ("deathknight", "demonhunter").
+func NormalizeSimcClassSlug(s string) string {
+	slug := simcSlug(s)
+	switch slug {
+	case "death_knight":
+		return "deathknight"
+	case "demon_hunter":
+		return "demonhunter"
+	default:
+		return slug
+	}
+}
+
+// NormalizeSimcRaceSlug converts WoW / wowthing race slugs to SimulationCraft race keywords.
+func NormalizeSimcRaceSlug(s string) string {
+	slug := simcSlug(s)
+	switch slug {
+	case "scourge":
+		return "undead"
+	case "earthen_dwarf", "earthen_alliance", "earthen_horde":
+		return "earthen"
+	case "dracthyr_alliance", "dracthyr_horde":
+		return "dracthyr"
+	case "pandaren_alliance", "pandaren_horde", "pandaren_neutral":
+		return "pandaren"
+	case "haranir_alliance", "haranir_horde":
+		return "haranir"
+	case "mag_har_orc":
+		return "maghar_orc"
+	case "kul_tiran_human":
+		return "kul_tiran"
+	case "zandalari":
+		return "zandalari_troll"
+	default:
+		return slug
+	}
 }
 
 func simcRole(role int) string {

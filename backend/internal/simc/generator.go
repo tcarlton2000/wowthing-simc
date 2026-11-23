@@ -252,11 +252,6 @@ func GenerateProfilesetSimc(
 	b.WriteString(fmt.Sprintf("override.hunters_mark=%d\n", boolInt(s.HuntersMark)))
 	b.WriteString(fmt.Sprintf("override.bleeding=%d\n", boolInt(s.Bleeding)))
 
-	// Midnight expansion defaults matching Raidbots
-	b.WriteString("midnight.crucible_of_erratic_energies_violence=1\n")
-	b.WriteString("midnight.crucible_of_erratic_energies_sustenance=1\n")
-	b.WriteString("midnight.crucible_of_erratic_energies_predation=1\n")
-
 	b.WriteString("\n")
 	writeHeader(&b, char)
 
@@ -319,11 +314,11 @@ func GenerateProfilesetSimc(
 }
 
 func writeHeader(b *strings.Builder, char wowthing.CharacterProfile) {
-	classSlug := sanitizeSimcToken(char.ClassSlug)
+	classSlug := sanitizeSimcToken(wowthing.NormalizeSimcClassSlug(char.ClassSlug))
 	if classSlug == "" {
 		classSlug = "warrior"
 	}
-	raceSlug := sanitizeSimcToken(char.RaceSlug)
+	raceSlug := sanitizeSimcToken(wowthing.NormalizeSimcRaceSlug(char.RaceSlug))
 	if raceSlug == "" {
 		raceSlug = "human"
 	}

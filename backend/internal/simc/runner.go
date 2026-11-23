@@ -416,12 +416,12 @@ func (r *Runner) runSimcBatchWithRetry(
 	iterations int,
 ) (*simcBatchResult, error) {
 	res, err := r.runSimcBatchWithThreads(ctx, char, settings, candidates, targetError, iterations, r.Threads)
-	if err == nil || !isSegfaultError(err) {
+	if err == nil || (!isSegfaultError(err) && !isRecoverableSimcInitError(err)) {
 		return res, err
 	}
 
-	// Step 1: Single-threaded retry.
-	if r.Threads > 1 {
+	// Step 1: Single-threaded retry on SIGSEGV.
+	if isSegfaultError(err) && r.Threads > 1 {
 		res, err = r.runSimcBatchWithThreads(ctx, char, settings, candidates, targetError, iterations, 1)
 		if err == nil || !isSegfaultError(err) {
 			return res, err
@@ -431,22 +431,24 @@ func (r *Runner) runSimcBatchWithRetry(
 	// Step 2: Test baseline alone (no profilesets).
 	baseRes, baseErr := r.runSimcBatchWithThreads(ctx, char, settings, nil, 0, capIter(5, iterations), 1)
 	if baseErr != nil {
-		// Diagnose which equipped item or talent causes baseline SIGSEGV.
-		if diag := r.diagnoseBaselineSegfault(ctx, char, settings); diag != "" {
-			return nil, fmt.Errorf("SimulationCraft crashed with SIGSEGV on baseline character (%s): %w", diag, baseErr)
+		if isSegfaultError(baseErr) {
+			if diag := r.diagnoseBaselineSegfault(ctx, char, settings); diag != "" {
+				return nil, fmt.Errorf("SimulationCraft crashed with SIGSEGV on baseline character (%s): %w", diag, baseErr)
+			}
+			return nil, fmt.Errorf("SimulationCraft crashed with SIGSEGV on baseline character: %w", baseErr)
 		}
-		return nil, fmt.Errorf("SimulationCraft crashed with SIGSEGV on baseline character: %w", baseErr)
+		return nil, baseErr
 	}
 
 	if len(candidates) == 0 {
 		return baseRes, nil
 	}
 
-	// Step 3: Baseline is healthy -> bisect candidates to isolate and skip the specific crashing item(s).
-	return r.bisectSegfaultBatch(ctx, char, settings, candidates, targetError, iterations, baseRes.BaselineDPS)
+	// Step 3: Baseline is healthy -> bisect candidates to isolate and skip the specific crashing/invalid item(s).
+	return r.bisectFailingBatch(ctx, char, settings, candidates, targetError, iterations, baseRes.BaselineDPS)
 }
 
-func (r *Runner) bisectSegfaultBatch(
+func (r *Runner) bisectFailingBatch(
 	ctx context.Context,
 	char wowthing.CharacterProfile,
 	settings SimSettings,
@@ -461,7 +463,7 @@ func (r *Runner) bisectSegfaultBatch(
 		return &simcBatchResult{
 			BaselineDPS:         baselineDPS,
 			ProfilesetDPS:       map[string]float64{},
-			Warnings:            []string{fmt.Sprintf("Skipped candidate (%s) because SimulationCraft crashed with SIGSEGV on it.", desc)},
+			Warnings:            []string{fmt.Sprintf("Skipped candidate (%s) because SimulationCraft failed on it.", desc)},
 			CrashingInstanceIDs: badInstIDs,
 		}, nil
 	}
@@ -478,8 +480,8 @@ func (r *Runner) bisectSegfaultBatch(
 			continue
 		}
 		res, err := r.runSimcBatchWithThreads(ctx, char, settings, half, targetError, iterations, 1)
-		if err != nil && isSegfaultError(err) {
-			res, err = r.bisectSegfaultBatch(ctx, char, settings, half, targetError, iterations, baselineDPS)
+		if err != nil && (isSegfaultError(err) || isRecoverableSimcInitError(err)) {
+			res, err = r.bisectFailingBatch(ctx, char, settings, half, targetError, iterations, baselineDPS)
 		}
 		if err != nil {
 			return nil, err
@@ -569,6 +571,16 @@ func isSegfaultError(err error) bool {
 	return strings.Contains(lower, "segmentation fault") || strings.Contains(lower, "signal: killed") || strings.Contains(lower, "sigsegv")
 }
 
+func isRecoverableSimcInitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "did not produce report.json") ||
+		strings.Contains(lower, "initialization error") ||
+		strings.Contains(lower, "simc exited with error")
+}
+
 func (r *Runner) runSimcBatch(
 	ctx context.Context,
 	char wowthing.CharacterProfile,
@@ -615,7 +627,8 @@ func (r *Runner) runSimcBatchWithThreads(
 	cmd.Dir = tmpDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	var stderrBuf bytes.Buffer
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Start(); err != nil {
@@ -647,6 +660,9 @@ func (r *Runner) runSimcBatchWithThreads(
 	case err := <-waitDone:
 		if err != nil {
 			diag := strings.TrimSpace(stderrBuf.String())
+			if diag == "" {
+				diag = strings.TrimSpace(stdoutBuf.String())
+			}
 			if len(diag) > 1000 {
 				diag = diag[len(diag)-1000:]
 			}
@@ -656,9 +672,49 @@ func (r *Runner) runSimcBatchWithThreads(
 
 	rawJSON, err := os.ReadFile(jsonPath)
 	if err != nil {
-		return nil, fmt.Errorf("read simc json2 report: %w", err)
+		// SimulationCraft sometimes exits 0 after an Initialization error (e.g. missing main-hand weapon
+		// or invalid item/profileset) without writing json2 report.json. Surface the actual simc diagnostic!
+		diag := extractSimcDiagnostics(stderrBuf.String(), stdoutBuf.String())
+		if diag != "" {
+			return nil, fmt.Errorf("SimulationCraft did not produce report.json: %s", diag)
+		}
+		return nil, fmt.Errorf("SimulationCraft did not produce report.json: %w", err)
 	}
 	return parseSimcJSONReport(rawJSON)
+}
+
+func extractSimcDiagnostics(stderrText, stdoutText string) string {
+	combined := strings.TrimSpace(stderrText)
+	if combined != "" && strings.TrimSpace(stdoutText) != "" {
+		combined += "\n" + strings.TrimSpace(stdoutText)
+	} else if combined == "" {
+		combined = strings.TrimSpace(stdoutText)
+	}
+	if combined == "" {
+		return ""
+	}
+	var important []string
+	for _, rawLine := range strings.Split(combined, "\n") {
+		line := strings.TrimSpace(rawLine)
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "error:") ||
+			strings.Contains(lower, "severe:") ||
+			strings.Contains(lower, "unknown option") ||
+			strings.Contains(lower, "nothing to sim") {
+			important = append(important, line)
+		}
+	}
+	if len(important) > 0 {
+		out := strings.Join(important, " | ")
+		if len(out) > 800 {
+			out = out[:800]
+		}
+		return out
+	}
+	if len(combined) > 500 {
+		return combined[len(combined)-500:]
+	}
+	return combined
 }
 
 func parseSimcJSONReport(raw []byte) (*simcBatchResult, error) {

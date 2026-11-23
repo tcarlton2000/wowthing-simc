@@ -410,3 +410,37 @@ func TestTalentResolver_PrefersBattleNetArmoryWhenConfigured(t *testing.T) {
 	}
 }
 
+func TestNormalizeSimcClassAndRaceSlugs(t *testing.T) {
+	classCases := map[string]string{
+		"death-knight": "deathknight",
+		"death_knight": "deathknight",
+		"Death Knight": "deathknight",
+		"demon-hunter": "demonhunter",
+		"demon_hunter": "demonhunter",
+		"warrior":      "warrior",
+	}
+	for in, want := range classCases {
+		if got := NormalizeSimcClassSlug(in); got != want {
+			t.Fatalf("NormalizeSimcClassSlug(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	raceCases := map[string]string{
+		"scourge":           "undead",
+		"earthen-dwarf":     "earthen",
+		"dracthyr-alliance": "dracthyr",
+		"pandaren-horde":    "pandaren",
+		"haranir-horde":     "haranir",
+		"mag-har-orc":       "maghar_orc",
+		"Mag'har Orc":       "maghar_orc",
+		"kul-tiran-human":   "kul_tiran",
+		"blood-elf":         "blood_elf",
+	}
+	for in, want := range raceCases {
+		if got := NormalizeSimcRaceSlug(in); got != want {
+			t.Fatalf("NormalizeSimcRaceSlug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+
