@@ -1,0 +1,340 @@
+package simc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/upgrades"
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
+)
+
+// IsHealerSpec returns true for the 7 retail World of Warcraft healing specializations supported by QE Live.
+func IsHealerSpec(specID int) bool {
+	switch specID {
+	case 65, // Holy Paladin
+		105,  // Restoration Druid
+		256,  // Discipline Priest
+		257,  // Holy Priest
+		264,  // Restoration Shaman
+		270,  // Mistweaver Monk
+		1468: // Preservation Evoker
+		return true
+	default:
+		return false
+	}
+}
+
+// CheckQEVersion verifies that the Node.js runtime and bundled QE Live runner script are available.
+func (r *Runner) CheckQEVersion(ctx context.Context) (string, error) {
+	if strings.TrimSpace(r.QERunnerScript) == "" {
+		return "", fmt.Errorf("QE_RUNNER_SCRIPT is not configured")
+	}
+	if _, err := os.Stat(r.QERunnerScript); err != nil {
+		return "", fmt.Errorf("QE runner bundle %q not found: %w", r.QERunnerScript, err)
+	}
+	nodeBin := r.NodeBin
+	if nodeBin == "" {
+		nodeBin = "node"
+	}
+	binPath, err := exec.LookPath(nodeBin)
+	if err != nil {
+		return "", fmt.Errorf("node binary %q not found on PATH: %w", nodeBin, err)
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, binPath, r.QERunnerScript, "--version")
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		return "", fmt.Errorf("qe-runner probe failed: %w (%s)", err, text)
+	}
+	return text, nil
+}
+
+type qeCandidatePayload struct {
+	ID    string   `json:"id"`
+	Lines []string `json:"lines"`
+}
+
+type qeRunnerRequest struct {
+	CharacterName string               `json:"characterName"`
+	SpecID        int                  `json:"specId"`
+	SpecName      string               `json:"specName"`
+	HeroTreeName  string               `json:"heroTreeName,omitempty"`
+	Race          string               `json:"race,omitempty"`
+	Region        string               `json:"region,omitempty"`
+	Realm         string               `json:"realm,omitempty"`
+	ContentType   string               `json:"contentType"`
+	Baseline      []string             `json:"baseline"`
+	Candidates    []qeCandidatePayload `json:"candidates"`
+}
+
+type qeRunnerResponse struct {
+	Engine          string             `json:"engine"`
+	Metric          string             `json:"metric"`
+	ContentType     string             `json:"contentType"`
+	ModelName       string             `json:"modelName"`
+	BaselineScore   float64            `json:"baselineScore"`
+	CandidateScores map[string]float64 `json:"candidateScores"`
+	Warnings        []string           `json:"warnings,omitempty"`
+}
+
+func (r *Runner) runQEOptimization(
+	ctx context.Context,
+	char wowthing.CharacterProfile,
+	rules upgrades.SeasonRules,
+	settings SimSettings,
+	opts OptimizeOptions,
+	notify ProgressCallback,
+	start time.Time,
+) (*OptimizationResult, error) {
+	if !IsHealerSpec(char.ActiveSpecID) {
+		return nil, fmt.Errorf("QE Live healing optimization is only available for healing specializations (got %s)", char.SpecName)
+	}
+	if _, err := r.CheckQEVersion(ctx); err != nil {
+		return nil, fmt.Errorf("QE Live healing engine is not available: %w", err)
+	}
+
+	notify("enumerating legal healing loadouts", 15, 0)
+	gen := GenerateLegalLoadouts(char, rules, opts)
+	if len(gen.Candidates) == 0 {
+		return nil, fmt.Errorf("no legal gear loadouts could be constructed for %s", char.Name)
+	}
+
+	totalCombos := len(gen.Candidates)
+	notify(fmt.Sprintf("evaluating %d healing loadouts with QE Live (%s)", totalCombos, settings.ContentType), 45, totalCombos)
+
+	baselineSlots := make(map[int]upgrades.UpgradedItem, len(char.EquippedItems))
+	for slot, it := range char.EquippedItems {
+		rank := 0
+		if it.Upgrade != nil {
+			rank = it.Upgrade.CurrentRank
+		}
+		baselineSlots[slot] = upgrades.UpgradedItem{
+			BaseItem:       it,
+			TargetRank:     rank,
+			TargetItemLvl:  it.ItemLevel,
+			TargetBonusIDs: append([]int(nil), it.BonusIDs...),
+		}
+	}
+
+	heroTreeName := ""
+	for _, sp := range char.AvailableSpecs {
+		if sp.SpecID == char.ActiveSpecID && sp.HeroTreeName != "" {
+			heroTreeName = sp.HeroTreeName
+			break
+		}
+	}
+
+	payload := qeRunnerRequest{
+		CharacterName: char.Name,
+		SpecID:        char.ActiveSpecID,
+		SpecName:      char.SpecName,
+		HeroTreeName:  heroTreeName,
+		Race:          char.RaceName,
+		Region:        strings.ToUpper(char.Region),
+		Realm:         char.RealmName,
+		ContentType:   settings.ContentType,
+		Baseline:      formatLoadoutLines(baselineSlots),
+		Candidates:    make([]qeCandidatePayload, 0, len(gen.Candidates)),
+	}
+	for _, cand := range gen.Candidates {
+		payload.Candidates = append(payload.Candidates, qeCandidatePayload{
+			ID:    cand.ID,
+			Lines: formatLoadoutLines(cand.Slots),
+		})
+	}
+
+	qeResp, err := r.execQERunner(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	notify("ranking healing loadouts", 90, totalCombos)
+
+	ranked := make([]RankedLoadout, 0, len(gen.Candidates)+1)
+	ranked = append(ranked, RankedLoadout{
+		CandidateID: "baseline",
+		MeanDPS:     qeResp.BaselineScore,
+		DPSDelta:    0,
+		DPSDeltaPct: 0,
+		Swaps:       []GearSwap{},
+		Budget: upgrades.BudgetSummary{
+			Affordable:  true,
+			CrestsSpent: map[int]int{},
+		},
+	})
+
+	for _, cand := range gen.Candidates {
+		score, ok := qeResp.CandidateScores[cand.ID]
+		if !ok || score <= 0 {
+			continue
+		}
+		delta := score - qeResp.BaselineScore
+		deltaPct := 0.0
+		if qeResp.BaselineScore > 0 {
+			deltaPct = (delta / qeResp.BaselineScore) * 100.0
+		}
+		swaps := computeSwaps(char.EquippedItems, cand.Slots)
+		if len(swaps) == 0 && cand.Budget.TotalGoldCost == 0 {
+			continue
+		}
+		ranked = append(ranked, RankedLoadout{
+			CandidateID: cand.ID,
+			MeanDPS:     score,
+			DPSDelta:    delta,
+			DPSDeltaPct: deltaPct,
+			Swaps:       swaps,
+			Budget:      cand.Budget,
+		})
+	}
+
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].MeanDPS != ranked[j].MeanDPS {
+			return ranked[i].MeanDPS > ranked[j].MeanDPS
+		}
+		if ranked[i].Budget.TotalGoldCost != ranked[j].Budget.TotalGoldCost {
+			return ranked[i].Budget.TotalGoldCost < ranked[j].Budget.TotalGoldCost
+		}
+		return len(ranked[i].Swaps) < len(ranked[j].Swaps)
+	})
+
+	winnerID := ranked[0].CandidateID
+	if winnerID == "baseline" {
+		ranked[0].WinningSimc = GenerateWinningSimc(char, baselineSlots)
+	} else {
+		for _, cand := range gen.Candidates {
+			if cand.ID == winnerID {
+				ranked[0].WinningSimc = GenerateWinningSimc(char, cand.Slots)
+				break
+			}
+		}
+	}
+
+	topN := ranked
+	if len(topN) > 10 {
+		topN = topN[:10]
+	}
+
+	return &OptimizationResult{
+		Engine:            "qe-live",
+		Metric:            "hps",
+		ModelName:         qeResp.ModelName,
+		ContentType:       qeResp.ContentType,
+		BaselineDPS:       qeResp.BaselineScore,
+		Winning:           ranked[0],
+		TopCandidates:     topN,
+		TotalCombinations: totalCombos,
+		RawSearchSpace:    gen.RawSearchSpace,
+		Pruned:            gen.Pruned,
+		PruneExplanation:  gen.PruneExplanation,
+		Warnings:          qeResp.Warnings,
+		DurationMs:        time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func formatLoadoutLines(slots map[int]upgrades.UpgradedItem) []string {
+	lines := make([]string, 0, len(slots))
+	for _, slot := range equippedSlotOrder {
+		u, ok := slots[slot]
+		if !ok || u.BaseItem.ItemID <= 0 {
+			continue
+		}
+		slotKey := wowthing.SlotName(slot)
+		if slotKey == "" {
+			continue
+		}
+		lines = append(lines, formatUpgradedItemLine(slotKey, u))
+	}
+	return lines
+}
+
+func (r *Runner) execQERunner(ctx context.Context, payload qeRunnerRequest) (*qeRunnerResponse, error) {
+	tmpDir, err := os.MkdirTemp("", "wowthing-qe-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp qe directory: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	reqBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("encode qe request: %w", err)
+	}
+	inputPath := filepath.Join(tmpDir, "request.json")
+	if err := os.WriteFile(inputPath, reqBytes, 0o600); err != nil {
+		return nil, fmt.Errorf("write qe request: %w", err)
+	}
+
+	timeout := r.Timeout
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	nodeBin := r.NodeBin
+	if nodeBin == "" {
+		nodeBin = "node"
+	}
+	cmd := exec.Command(nodeBin, r.QERunnerScript, inputPath)
+	cmd.Dir = tmpDir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start qe-runner: %w", err)
+	}
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- cmd.Wait()
+	}()
+
+	select {
+	case <-runCtx.Done():
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+			select {
+			case <-waitDone:
+			case <-time.After(1500 * time.Millisecond):
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				<-waitDone
+			}
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, context.Canceled
+		}
+		return nil, fmt.Errorf("QE Live healing optimization timed out after %s", timeout)
+
+	case err := <-waitDone:
+		if err != nil {
+			diag := strings.TrimSpace(stderrBuf.String())
+			if len(diag) > 1000 {
+				diag = diag[len(diag)-1000:]
+			}
+			return nil, fmt.Errorf("qe-runner exited with error (%w): %s", err, diag)
+		}
+	}
+
+	var resp qeRunnerResponse
+	if err := json.Unmarshal(stdoutBuf.Bytes(), &resp); err != nil {
+		return nil, fmt.Errorf("parse qe-runner output: %w", err)
+	}
+	return &resp, nil
+}
+

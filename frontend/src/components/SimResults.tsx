@@ -19,6 +19,8 @@ export function SimResults({
   const [copiedWinner, setCopiedWinner] = useState(false);
 
   const isActive = job && (job.status === 'queued' || job.status === 'running');
+  const isHealing = result?.metric === 'hps' || result?.engine === 'qe-live';
+  const metricLabel = isHealing ? 'HPS' : 'DPS';
   const swaps = result?.winning?.swaps ?? [];
   const budgetSteps = result?.winning?.budget?.steps ?? [];
   const budgetConversions = result?.winning?.budget?.conversions ?? [];
@@ -78,6 +80,14 @@ export function SimResults({
 
       {result && (
         <div style={{ marginTop: 14 }}>
+          {isHealing && (
+            <div className="banner info">
+              Evaluated with <strong>QE Live Healing Engine</strong>
+              {result.contentType ? ` · ${result.contentType}` : ''}
+              {result.modelName ? ` · ${result.modelName}` : ''}
+            </div>
+          )}
+
           {result.pruned && result.pruneExplanation && (
             <div className="banner info">{result.pruneExplanation}</div>
           )}
@@ -90,15 +100,15 @@ export function SimResults({
 
           <div className="stat-strip">
             <div className="stat-box">
-              <div className="label">Baseline DPS</div>
+              <div className="label">Baseline {metricLabel}</div>
               <div className="value">{Math.round(result.baselineDps).toLocaleString()}</div>
             </div>
             <div className="stat-box">
-              <div className="label">Best Loadout DPS</div>
+              <div className="label">Best Loadout {metricLabel}</div>
               <div className="value">{Math.round(result.winning.meanDps).toLocaleString()}</div>
             </div>
             <div className="stat-box">
-              <div className="label">DPS Gain</div>
+              <div className="label">{metricLabel} Gain</div>
               <div className={`value ${result.winning.dpsDelta >= 0 ? 'delta-pos' : 'delta-neg'}`}>
                 {result.winning.dpsDelta >= 0 ? '+' : ''}
                 {Math.round(result.winning.dpsDelta).toLocaleString()} (

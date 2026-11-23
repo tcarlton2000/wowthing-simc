@@ -236,3 +236,57 @@ func TestRegression_StalePreSquishHighWaterAndPriorSeasonItemsBlocked(t *testing
 	}
 }
 
+func TestRegression_DualWieldClassRequiresTwo1HWeaponsForGoldOnlyDiscount(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	vetBonuses := []int{12825, 12826, 12827, 12828, 12829, 12830}
+
+	scepter := wowthing.GearItem{
+		InstanceID: "eq-16", Source: "equipped", Slot: wowthing.SlotMainHand,
+		ItemID: 257014, Name: "Lumenbloom Scepter", ItemLevel: 282,
+		InventoryType: wowthing.InvOneHand,
+		BonusIDs:      []int{vetBonuses[1]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 972, TrackName: "Veteran", CurrentRank: 2, MaxRank: 6,
+			BonusID: vetBonuses[1], TrackBonusIDs: vetBonuses, CurrentSeason: true,
+		},
+	}
+	headstone := wowthing.GearItem{
+		InstanceID: "bag-1h", Source: "bag", Slot: 1,
+		ItemID: 272269, Name: "Soulsealer's Headstone", ItemLevel: 295,
+		InventoryType: wowthing.InvOneHand,
+	}
+
+	// Shaman (ClassID=7, dual-wield class) with only ONE 295 1H and ONE 282 1H -> 1H watermark is 282 (NOT 295!).
+	shaman := wowthing.CharacterProfile{
+		ClassID: 7, Gold: 5000,
+		EquippedItems: map[int]wowthing.GearItem{wowthing.SlotMainHand: scepter},
+		BagItems:      []wowthing.GearItem{headstone},
+	}
+	hwShaman := ResolveSlotHighWater(shaman)
+	if hwShaman[wowthing.RedundancyOnehandWeapon] != 282 {
+		t.Fatalf("expected Shaman dual-wield 1H high-water 282 (2nd highest), got %d", hwShaman[wowthing.RedundancyOnehandWeapon])
+	}
+	candsShaman := CandidateUpgrades(scepter, ModeGoldOnly, rules, hwShaman, shaman)
+	if len(candsShaman) != 1 || candsShaman[0].TargetItemLvl != 282 {
+		t.Fatalf("expected NO gold-only upgrade for Lumenbloom Scepter on Shaman without a 2nd 295 1H, got %+v", candsShaman)
+	}
+
+	// Same Shaman WITH a 295 2H staff -> 2H cross-discount unlocks 1H up to 295!
+	shamanWith2H := shaman
+	shamanWith2H.BagItems = append([]wowthing.GearItem{headstone}, wowthing.GearItem{
+		InstanceID: "bag-2h", Source: "bag", Slot: 2, ItemID: 279999, ItemLevel: 295, InventoryType: wowthing.InvTwoHand,
+	})
+	hwShaman2H := ResolveSlotHighWater(shamanWith2H)
+	if hwShaman2H[wowthing.RedundancyOnehandWeapon] != 295 {
+		t.Fatalf("expected 295 2H staff to cross-discount Shaman 1H to 295, got %d", hwShaman2H[wowthing.RedundancyOnehandWeapon])
+	}
+
+	// Priest (ClassID=5, non-dual-wield class) with ONE 295 1H and ONE 282 1H -> 1H watermark IS 295!
+	priest := shaman
+	priest.ClassID = 5
+	hwPriest := ResolveSlotHighWater(priest)
+	if hwPriest[wowthing.RedundancyOnehandWeapon] != 295 {
+		t.Fatalf("expected Priest single-1H high-water 295, got %d", hwPriest[wowthing.RedundancyOnehandWeapon])
+	}
+}
+

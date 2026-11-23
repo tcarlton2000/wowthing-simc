@@ -207,3 +207,86 @@ describe('CharacterOverview Spec + Hero Tree selector', () => {
   });
 });
 
+describe('QE Live Healing Engine UI', () => {
+  it('shows QE Live Raid/Dungeon controls for healers and renders HPS metrics in results', () => {
+    const onSettingsChange = vi.fn();
+    render(
+      <SimConfigurator
+        characterRole="heal"
+        mode="gold-only"
+        settings={{
+          engine: 'qe-live',
+          contentType: 'Raid',
+          fightStyle: 'Patchwerk',
+          targets: 1,
+          durationSec: 300,
+          targetError: 0.2,
+          iterations: 0,
+          bloodlust: true,
+          arcaneIntellect: true,
+          battleShout: true,
+          fortitude: true,
+          markOfTheWild: true,
+          chaosBrand: true,
+          mysticTouch: true,
+          skyfury: true,
+          huntersMark: true,
+          bleeding: true,
+          flask: '',
+          food: '',
+          augmentRune: false,
+          potion: '',
+        }}
+        simcAvailable={true}
+        qeAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={onSettingsChange}
+        onRunSim={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /Find Best Healing Gear \(QE Live\)/i })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(/Content Type/i), { target: { value: 'Dungeon' } });
+    expect(onSettingsChange).toHaveBeenCalledWith(
+      expect.objectContaining({ contentType: 'Dungeon' })
+    );
+
+    const healResult: OptimizationResult = {
+      engine: 'qe-live',
+      metric: 'hps',
+      contentType: 'Raid',
+      modelName: 'Mistweaver Monk (Conduit of the Celestials)',
+      baselineDps: 420000,
+      winning: {
+        candidateId: 'c_1',
+        meanDps: 438500,
+        dpsDelta: 18500,
+        dpsDeltaPct: 4.4,
+        swaps: [],
+        budget: { affordable: true, totalGoldCost: 0, crestsSpent: {} },
+      },
+      topCandidates: [],
+      totalCombinations: 12,
+      rawSearchSpace: 12,
+      pruned: false,
+      durationMs: 420,
+    };
+
+    render(
+      <SimResults
+        job={null}
+        result={healResult}
+        history={[]}
+        onCancel={vi.fn()}
+        onSelectHistory={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/QE Live Healing Engine/i)).toBeInTheDocument();
+    expect(screen.getByText('Baseline HPS')).toBeInTheDocument();
+    expect(screen.getByText('Best Loadout HPS')).toBeInTheDocument();
+    expect(screen.getByText('HPS Gain')).toBeInTheDocument();
+  });
+});
+

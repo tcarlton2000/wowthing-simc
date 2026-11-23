@@ -61,9 +61,11 @@ func main() {
 	talentResolver := wowthing.NewTalentResolver(httpClient, cfg.RaiderIOBaseURL, cfg.BnetClientID, cfg.BnetClientSecret)
 	wtClient := wowthing.NewClient(cfg.WowthingBaseURL, cfg.HTTPTimeout, store, talentResolver)
 	runner := &simc.Runner{
-		SimcBin: cfg.SimcBin,
-		Threads: cfg.SimcThreads,
-		Timeout: cfg.SimcTimeout,
+		SimcBin:        cfg.SimcBin,
+		NodeBin:        cfg.NodeBin,
+		QERunnerScript: cfg.QERunnerScript,
+		Threads:        cfg.SimcThreads,
+		Timeout:        cfg.SimcTimeout,
 	}
 
 	srv := api.NewServer(cfg, store, wtClient, runner, rules)

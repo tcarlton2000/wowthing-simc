@@ -13,6 +13,8 @@ type Config struct {
 	DBPath           string
 	StaticDir        string
 	SimcBin          string
+	NodeBin          string
+	QERunnerScript   string
 	SimcThreads      int
 	SimcTimeout      time.Duration
 	MaxCombinations  int
@@ -38,6 +40,8 @@ func Load() Config {
 		DBPath:           envString("DB_PATH", "./data/wowthing-simc.db"),
 		StaticDir:        envString("STATIC_DIR", ""),
 		SimcBin:          envString("SIMC_BIN", "simc"),
+		NodeBin:          envString("NODE_BIN", "node"),
+		QERunnerScript:   envString("QE_RUNNER_SCRIPT", ""),
 		SimcThreads:      envInt("SIMC_THREADS", defaultThreads),
 		SimcTimeout:      time.Duration(envInt("SIMC_TIMEOUT_SECONDS", 1200)) * time.Second,
 		MaxCombinations:  envInt("MAX_COMBINATIONS", 250),

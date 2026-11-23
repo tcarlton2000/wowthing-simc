@@ -1,0 +1,10 @@
+{
+  "name": "wowthing-simc-qe-runner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
+

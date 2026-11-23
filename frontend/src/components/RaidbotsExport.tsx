@@ -33,10 +33,17 @@ export function RaidbotsExport({ characterName, rawSimc }: RaidbotsExportProps) 
 
   return (
     <section className="card" aria-label="Raidbots SimC Export">
-      <h2>Option A: Export Raw .simc for Raidbots</h2>
+      <h2>Option A: Export Raw .simc for Raidbots / QE Live</h2>
       <p className="small-muted" style={{ marginTop: 0 }}>
-        Generates your exact current item levels, talents, and bag gear in Raidbots Top Gear format.
-        Upgrade mode settings apply only to local SimulationCraft optimization below.
+        Generates your exact current item levels, talents, and bag gear in SimC format (paste into{' '}
+        <a href="https://www.raidbots.com/simbot/topgear" target="_blank" rel="noreferrer">
+          raidbots.com
+        </a>{' '}
+        or{' '}
+        <a href="https://questionablyepic.com/live/" target="_blank" rel="noreferrer">
+          questionablyepic.com/live
+        </a>
+        ). Upgrade mode settings apply only to local optimization below.
       </p>
 
       <div className="actions-bar">

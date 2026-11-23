@@ -18,11 +18,14 @@ import (
 	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
 )
 
-// Runner executes the bundled SimulationCraft binary safely in isolated temp directories.
+// Runner executes the bundled SimulationCraft binary (DPS/Tank) and optional QE Live Node.js runner (Healing)
+// safely in isolated temp directories.
 type Runner struct {
-	SimcBin     string
-	Threads     int
-	Timeout     time.Duration
+	SimcBin        string
+	NodeBin        string
+	QERunnerScript string
+	Threads        int
+	Timeout        time.Duration
 }
 
 // ProgressCallback receives stage and percentage updates during multi-stage optimization.
@@ -55,6 +58,10 @@ type RankedLoadout struct {
 
 // OptimizationResult is the final output stored in SQLite and displayed in the webapp.
 type OptimizationResult struct {
+	Engine            string          `json:"engine,omitempty"`      // "simc" or "qe-live"
+	Metric            string          `json:"metric,omitempty"`      // "dps" or "hps"
+	ModelName         string          `json:"modelName,omitempty"`   // e.g. "Mistweaver Monk (Conduit of the Celestials)"
+	ContentType       string          `json:"contentType,omitempty"` // "Raid" or "Dungeon"
 	BaselineDPS       float64         `json:"baselineDps"`
 	Winning           RankedLoadout   `json:"winning"`
 	TopCandidates     []RankedLoadout `json:"topCandidates"`
@@ -109,11 +116,15 @@ func (r *Runner) RunOptimization(
 		}
 	}
 
+	s := settings.Sanitize()
+	if s.Engine == "qe-live" || (s.Engine == "" && strings.EqualFold(char.Role, "heal") && IsHealerSpec(char.ActiveSpecID) && r.QERunnerScript != "") {
+		return r.runQEOptimization(ctx, char, rules, s, opts, notify, start)
+	}
+
 	if _, err := exec.LookPath(r.SimcBin); err != nil {
 		return nil, fmt.Errorf("SimulationCraft binary %q is not available: %w", r.SimcBin, err)
 	}
 
-	s := settings.Sanitize()
 	var warnings []string
 
 	// Stage 0 (Smart Sim): when the raw search space is large (> 120 combos), run a fast per-slot
@@ -310,6 +321,8 @@ func (r *Runner) RunOptimization(
 	}
 
 	return &OptimizationResult{
+		Engine:            "simc",
+		Metric:            "dps",
 		BaselineDPS:       finalRes.BaselineDPS,
 		Winning:           ranked[0],
 		TopCandidates:     topN,

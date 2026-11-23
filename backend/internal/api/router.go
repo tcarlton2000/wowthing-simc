@@ -96,6 +96,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	dbErr := s.store.Ping(ctx)
 	simcVersion, simcErr := s.runner.CheckVersion(ctx)
+	qeVersion, qeErr := s.runner.CheckQEVersion(ctx)
 
 	status := "ok"
 	httpCode := http.StatusOK
@@ -110,8 +111,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":      status,
 		"dbOk":        dbErr == nil,
 		"simcOk":      simcErr == nil,
+		"qeOk":        qeErr == nil,
 		"armoryOk":    s.wtClient.HasBattleNet(),
 		"simcVersion": simcVersion,
+		"qeVersion":   qeVersion,
 	}
 	if dbErr != nil {
 		resp["dbError"] = dbErr.Error()
@@ -286,7 +289,12 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 	}
 
 	settings := req.Settings.Sanitize()
-	if strings.EqualFold(req.Character.Role, "tank") && settings.FightStyle == "DungeonSlice" {
+	if settings.Engine == "qe-live" && !simc.IsHealerSpec(req.Character.ActiveSpecID) {
+		writeError(w, http.StatusBadRequest, "UNSUPPORTED_ENGINE",
+			"QE Live healing optimization is only available for healing specializations.")
+		return
+	}
+	if settings.Engine != "qe-live" && strings.EqualFold(req.Character.Role, "tank") && settings.FightStyle == "DungeonSlice" {
 		writeError(w, http.StatusBadRequest, "UNSUPPORTED_FIGHT_STYLE",
 			"SimulationCraft does not support DungeonSlice for Tank specs (causes inaccurate results or simc crashes). Choose Patchwerk, HecticAddCleave, or CleaveAdd instead.")
 		return

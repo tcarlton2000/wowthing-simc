@@ -140,6 +140,8 @@ export interface SeasonRules {
 }
 
 export interface SimSettings {
+  engine?: 'simc' | 'qe-live';
+  contentType?: 'Raid' | 'Dungeon';
   fightStyle: string;
   targets: number;
   durationSec: number;
@@ -165,8 +167,10 @@ export interface HealthResponse {
   status: string;
   dbOk: boolean;
   simcOk: boolean;
+  qeOk?: boolean;
   armoryOk?: boolean;
   simcVersion?: string;
+  qeVersion?: string;
   simcError?: string;
   dbError?: string;
 }
@@ -246,6 +250,10 @@ export interface RankedLoadout {
 }
 
 export interface OptimizationResult {
+  engine?: 'simc' | 'qe-live';
+  metric?: 'dps' | 'hps';
+  modelName?: string;
+  contentType?: 'Raid' | 'Dungeon';
   baselineDps: number;
   winning: RankedLoadout;
   topCandidates: RankedLoadout[];

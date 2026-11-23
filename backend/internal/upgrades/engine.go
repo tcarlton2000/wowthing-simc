@@ -84,15 +84,43 @@ func HasStalePreSquishHighWater(char wowthing.CharacterProfile) (bool, int) {
 	return maxStale > 0, maxStale
 }
 
+// classCanDualWield1H reports whether a WoW class has a dual-wielding 1H specialization.
+// In retail WoW, dual-wield classes (Warrior, Rogue, Death Knight, Shaman, Monk, Demon Hunter)
+// require TWO 1H weapons (or a 2H weapon) at >= ilvl to unlock 0-crest upgrades on 1H weapons,
+// whereas single-1H classes (Paladin, Priest, Mage, Warlock, Druid, Evoker) only need one 1H weapon.
+func classCanDualWield1H(classID int) bool {
+	switch classID {
+	case 1, // Warrior
+		4,  // Rogue
+		6,  // Death Knight
+		7,  // Shaman
+		10, // Monk
+		12: // Demon Hunter
+		return true
+	default:
+		return false
+	}
+}
+
 // ResolveSlotHighWater computes effective highest unlocked ilvl per ItemRedundancySlot,
 // merging wowthing's HighestItemLevel with maxima inferred from equipped + bag items.
-// For dual slots (Finger, Trinket), WoW requires two items at >= ilvl to grant the 0-crest discount.
+// For dual slots (Finger, Trinket, and 1H weapons on dual-wield classes), WoW requires
+// two items at >= ilvl to grant the 0-crest discount.
 func ResolveSlotHighWater(char wowthing.CharacterProfile) map[int]int {
 	hw := make(map[int]int, len(char.HighestItemLevel)+16)
 	if stale, _ := HasStalePreSquishHighWater(char); !stale {
 		for slot, ilvl := range char.HighestItemLevel {
 			if ilvl > 0 && ilvl <= MaxValidSeasonItemLevel {
 				hw[slot] = ilvl
+			}
+		}
+		// For dual-wield classes, WoW's 0-crest 1H weapon discount uses the 2nd 1H weapon watermark
+		// (RedundancyOnehandSecond), not the 1st 1H weapon watermark alone.
+		if classCanDualWield1H(char.ClassID) {
+			if sec, hasSec := hw[wowthing.RedundancyOnehandSecond]; hasSec {
+				hw[wowthing.RedundancyOnehandWeapon] = sec
+			} else if _, hasFirst := hw[wowthing.RedundancyOnehandWeapon]; hasFirst {
+				hw[wowthing.RedundancyOnehandWeapon] = 0
 			}
 		}
 	}
@@ -117,8 +145,9 @@ func ResolveSlotHighWater(char wowthing.CharacterProfile) map[int]int {
 	for rSlot, ilvls := range ownedBySlot {
 		sort.Sort(sort.Reverse(sort.IntSlice(ilvls)))
 		inferred := 0
-		switch rSlot {
-		case wowthing.RedundancyFinger, wowthing.RedundancyTrinket:
+		switch {
+		case rSlot == wowthing.RedundancyFinger || rSlot == wowthing.RedundancyTrinket ||
+			(rSlot == wowthing.RedundancyOnehandWeapon && classCanDualWield1H(char.ClassID)):
 			// Dual-slot discount requires two items at or above the threshold.
 			if len(ilvls) >= 2 {
 				inferred = ilvls[1]

@@ -672,3 +672,99 @@ func TestRegression_BrewmasterPrimaryStatWeapons_2HvsDWScore_UniqueRings(t *test
 	}
 }
 
+func TestRunner_MockQELiveHealingOptimization(t *testing.T) {
+	tmpDir := t.TempDir()
+	fakeNode := filepath.Join(tmpDir, "fake-node")
+	fakeBundle := filepath.Join(tmpDir, "qe-runner.cjs")
+	if err := os.WriteFile(fakeBundle, []byte("// mock bundle\n"), 0o644); err != nil {
+		t.Fatalf("write fake bundle: %v", err)
+	}
+	script := `#!/bin/sh
+if [ "$2" = "--version" ]; then
+  echo "qe-live-runner 1.0"
+  exit 0
+fi
+cat <<'EOF'
+{
+  "engine": "qe-live",
+  "metric": "hps",
+  "contentType": "Raid",
+  "modelName": "Mistweaver Monk (Conduit of the Celestials)",
+  "baselineScore": 420000.0,
+  "candidateScores": {
+    "c_1": 438500.0,
+    "c_2": 419000.0
+  }
+}
+EOF
+exit 0
+`
+	if err := os.WriteFile(fakeNode, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake-node: %v", err)
+	}
+
+	healer := wowthing.CharacterProfile{
+		ID: 77, Name: "Ninjanda", RealmName: "Thunderhorn", RealmSlug: "thunderhorn", Region: "us",
+		Level: 90, ClassID: 10, ClassSlug: "monk", RaceName: "Void Elf", RaceSlug: "void_elf",
+		ActiveSpecID: 270, SpecName: "Mistweaver", SpecSlug: "mistweaver", Role: "heal",
+		Gold: 2000,
+		AvailableSpecs: []wowthing.SpecBuild{
+			{SpecID: 270, SpecName: "Mistweaver", Role: "heal", HeroTreeName: "Conduit of the Celestials"},
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead: {
+				InstanceID: "eq-1", Source: "equipped", Slot: wowthing.SlotHead,
+				ItemID: 271519, Name: "Leather Helm", ItemLevel: 295,
+				InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+			},
+			wowthing.SlotMainHand: {
+				InstanceID: "eq-16", Source: "equipped", Slot: wowthing.SlotMainHand,
+				ItemID: 272270, Name: "Bonedust Pestle", ItemLevel: 295,
+				InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: Weapon1HMace,
+				PrimaryStat: PrimaryStatIntellect,
+			},
+			wowthing.SlotOffHand: {
+				InstanceID: "eq-17", Source: "equipped", Slot: wowthing.SlotOffHand,
+				ItemID: 272275, Name: "Soulsinger's Horn", ItemLevel: 295,
+				InventoryType: wowthing.InvHeldInOffHand, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+				PrimaryStat: PrimaryStatIntellect,
+			},
+		},
+		BagItems: []wowthing.GearItem{
+			{
+				InstanceID: "bag-helm", Source: "bag", Slot: 1,
+				ItemID: 271520, Name: "Better Leather Helm", ItemLevel: 305,
+				InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+			},
+		},
+		Currencies: map[int]wowthing.CurrencyBalance{},
+	}
+
+	runner := &Runner{NodeBin: fakeNode, QERunnerScript: fakeBundle, Timeout: 10 * time.Second}
+	ver, err := runner.CheckQEVersion(context.Background())
+	if err != nil || !strings.Contains(ver, "qe-live-runner") {
+		t.Fatalf("CheckQEVersion failed: ver=%q err=%v", ver, err)
+	}
+
+	settings := DefaultSimSettings()
+	settings.Engine = "qe-live"
+	settings.ContentType = "Raid"
+
+	res, err := runner.RunOptimization(context.Background(), healer, upgrades.DefaultMidnightSeason2Rules(), settings, OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 50,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunOptimization (qe-live): %v", err)
+	}
+	if res.Engine != "qe-live" || res.Metric != "hps" || res.ContentType != "Raid" {
+		t.Fatalf("unexpected QE result metadata: engine=%q metric=%q content=%q", res.Engine, res.Metric, res.ContentType)
+	}
+	if res.BaselineDPS != 420000.0 || res.Winning.MeanDPS != 438500.0 {
+		t.Fatalf("unexpected HPS scores: baseline=%.1f winning=%.1f", res.BaselineDPS, res.Winning.MeanDPS)
+	}
+	if !strings.Contains(res.ModelName, "Mistweaver Monk") {
+		t.Fatalf("expected Mistweaver modelName, got %q", res.ModelName)
+	}
+}
+

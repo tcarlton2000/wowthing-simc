@@ -10,10 +10,12 @@ import (
 	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
 )
 
-// SimSettings holds user-chosen SimulationCraft encounter and buff parameters.
+// SimSettings holds user-chosen SimulationCraft / QE Live encounter and buff parameters.
 type SimSettings struct {
-	FightStyle     string  `json:"fightStyle"`     // Patchwerk, DungeonSlice, HecticAddCleave, CleaveAdd, LightMovement, HeavyMovement
-	Targets        int     `json:"targets"`        // 1..20
+	Engine          string  `json:"engine,omitempty"`      // "simc" (default) or "qe-live" (healing)
+	ContentType     string  `json:"contentType,omitempty"` // "Raid" or "Dungeon" (for qe-live)
+	FightStyle      string  `json:"fightStyle"`            // Patchwerk, DungeonSlice, HecticAddCleave, CleaveAdd, LightMovement, HeavyMovement
+	Targets         int     `json:"targets"`               // 1..20
 	DurationSec    int     `json:"durationSec"`    // e.g. 300
 	TargetError    float64 `json:"targetError"`    // e.g. 0.2
 	Iterations     int     `json:"iterations"`     // optional override if > 0
@@ -66,6 +68,12 @@ var allowedFightStyles = map[string]bool{
 // Sanitize clamps and validates SimSettings to prevent invalid or unsafe SimC directives.
 func (s SimSettings) Sanitize() SimSettings {
 	out := s
+	if out.Engine != "qe-live" && out.Engine != "simc" {
+		out.Engine = ""
+	}
+	if out.ContentType != "Raid" && out.ContentType != "Dungeon" {
+		out.ContentType = "Raid"
+	}
 	if !allowedFightStyles[out.FightStyle] {
 		out.FightStyle = "Patchwerk"
 	}

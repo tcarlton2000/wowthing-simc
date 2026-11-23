@@ -17,6 +17,8 @@ import type {
 } from './types/api';
 
 const DEFAULT_SETTINGS: SimSettings = {
+  engine: 'simc',
+  contentType: 'Raid',
   fightStyle: 'Patchwerk',
   targets: 1,
   durationSec: 300,
@@ -154,6 +156,10 @@ export function App() {
       setSelectedChar(prepared.character);
       setRawSimc(prepared.rawSimc);
       setWarbandDiscounts(prepared.warbandDiscounts);
+      setSimSettings((prev) => ({
+        ...prev,
+        engine: prepared.character.role === 'heal' ? 'qe-live' : 'simc',
+      }));
     } catch (err) {
       setUserError(err instanceof ApiClientError ? err.message : 'Failed to prepare character SimC.');
     } finally {
@@ -170,6 +176,10 @@ export function App() {
       setSelectedChar(prepared.character);
       setRawSimc(prepared.rawSimc);
       setWarbandDiscounts(prepared.warbandDiscounts);
+      setSimSettings((prev) => ({
+        ...prev,
+        engine: prepared.character.role === 'heal' ? 'qe-live' : 'simc',
+      }));
     } catch (err) {
       setUserError(err instanceof ApiClientError ? err.message : 'Failed to switch specialization build.');
     } finally {
@@ -245,6 +255,12 @@ export function App() {
             SimC: {health ? (health.simcOk ? 'Ready' : 'Not Installed') : '…'}
           </span>
           <span
+            className={`pill ${health?.qeOk ? 'ok' : 'warn'}`}
+            title={health?.qeVersion || 'QE Live healing engine is bundled in Docker'}
+          >
+            QE Live: {health ? (health.qeOk ? 'Ready' : 'Unavailable') : '…'}
+          </span>
+          <span
             className={`pill ${health?.armoryOk ? 'ok' : 'warn'}`}
             title={
               health?.armoryOk
@@ -286,6 +302,7 @@ export function App() {
               mode={upgradeMode}
               settings={simSettings}
               simcAvailable={Boolean(health?.simcOk)}
+              qeAvailable={Boolean(health?.qeOk)}
               running={isRunning}
               onModeChange={setUpgradeMode}
               onSettingsChange={setSimSettings}
