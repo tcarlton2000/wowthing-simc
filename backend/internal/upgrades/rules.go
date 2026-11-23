@@ -26,22 +26,26 @@ type TrackRule struct {
 
 // SeasonRules holds patch-configurable upgrade mechanics stored in SQLite.
 type SeasonRules struct {
-	SeasonKey           string      `json:"seasonKey"`
-	DisplayName         string      `json:"displayName"`
-	UpConversionCost    int         `json:"upConversionCost"`    // Lower-tier crests spent to mint UpConversionYield higher-tier crests (e.g. 45 -> 15 or 30 -> 10)
-	UpConversionYield   int         `json:"upConversionYield"`   // Higher-tier crests received per trade
-	WarbandDiscountPct  int         `json:"warbandDiscountPct"`  // 50 (%)
-	Tracks              []TrackRule `json:"tracks"`
+	SeasonKey            string      `json:"seasonKey"`
+	DisplayName          string      `json:"displayName"`
+	CatalystCurrencyID   int         `json:"catalystCurrencyId"`
+	CatalystCurrencyName string      `json:"catalystCurrencyName"`
+	UpConversionCost     int         `json:"upConversionCost"`   // Lower-tier crests spent to mint UpConversionYield higher-tier crests (e.g. 45 -> 15 or 30 -> 10)
+	UpConversionYield    int         `json:"upConversionYield"`  // Higher-tier crests received per trade
+	WarbandDiscountPct   int         `json:"warbandDiscountPct"` // 50 (%)
+	Tracks               []TrackRule `json:"tracks"`
 }
 
 // DefaultMidnightSeason2Rules returns the live Midnight Season 2 rules verified from wowthing-again constants.ts & currencies.ts.
 func DefaultMidnightSeason2Rules() SeasonRules {
 	return SeasonRules{
-		SeasonKey:          DefaultSeasonKey,
-		DisplayName:        "Midnight Season 2 (Mistcrests)",
-		UpConversionCost:   45,
-		UpConversionYield:  15,
-		WarbandDiscountPct: 50,
+		SeasonKey:            DefaultSeasonKey,
+		DisplayName:          "Midnight Season 2 (Mistcrests)",
+		CatalystCurrencyID:   CatalystCurrencyID,
+		CatalystCurrencyName: CatalystCurrencyName,
+		UpConversionCost:     45,
+		UpConversionYield:    15,
+		WarbandDiscountPct:   50,
 		Tracks: []TrackRule{
 			{
 				TrackID:             971,
@@ -150,6 +154,10 @@ func LoadOrSeedRules(ctx context.Context, store *db.Store) (SeasonRules, error) 
 	var loaded SeasonRules
 	if err := json.Unmarshal([]byte(raw), &loaded); err != nil {
 		return defaults, fmt.Errorf("decode stored upgrade rules: %w", err)
+	}
+	if loaded.CatalystCurrencyID == 0 {
+		loaded.CatalystCurrencyID = defaults.CatalystCurrencyID
+		loaded.CatalystCurrencyName = defaults.CatalystCurrencyName
 	}
 	return loaded, nil
 }

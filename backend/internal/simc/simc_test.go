@@ -877,4 +877,218 @@ exit 0
 	}
 }
 
+func TestCatalystOptimizerAndRedirectedBaseStatsSimc(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+	champBonuses := []int{12831, 12832, 12833, 12834, 12835, 12836}
+
+	char := sampleCharacter()
+	char.ClassID = 1 // Warrior
+	char.Currencies[upgrades.CatalystCurrencyID] = wowthing.CurrencyBalance{
+		CurrencyID: upgrades.CatalystCurrencyID, Name: upgrades.CatalystCurrencyName, Quantity: 2,
+	}
+	char.EquippedItems[wowthing.SlotHead] = wowthing.GearItem{
+		InstanceID: "eq-head", Source: "equipped", Slot: wowthing.SlotHead,
+		ItemID: 270378, Name: "Venomous Warmonger's Faceplate", ItemLevel: 305,
+		InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	char.EquippedItems[wowthing.SlotShoulders] = wowthing.GearItem{
+		InstanceID: "eq-sh", Source: "equipped", Slot: wowthing.SlotShoulders,
+		ItemID: 270380, Name: "Venomous Warmonger's Spaulders", ItemLevel: 305,
+		InventoryType: wowthing.InvShoulders, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	char.EquippedItems[wowthing.SlotChest] = wowthing.GearItem{
+		InstanceID: "eq-chest", Source: "equipped", Slot: wowthing.SlotChest,
+		ItemID: 270375, Name: "Champion Plate Chest", ItemLevel: 298,
+		InventoryType: wowthing.InvChest, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		BonusIDs: []int{champBonuses[2]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 973, TrackName: "Champion", CurrentRank: 3, MaxRank: 6,
+			BonusID: champBonuses[2], TrackBonusIDs: champBonuses, CurrentSeason: true,
+		},
+	}
+	char.BagItems = nil
+
+	gen := GenerateLegalLoadouts(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeGoldOnly,
+		MaxCombinations: 50,
+		Catalyst: upgrades.CatalystOptions{
+			Enabled:  true,
+			MinTrack: "Hero",
+		},
+	})
+
+	var twoPcCand *CandidateLoadout
+	for i := range gen.Candidates {
+		c := &gen.Candidates[i]
+		if c.Budget.CatalystChargesSpent == 2 {
+			twoPcCand = c
+		}
+		// Champion chest must never be catalyzed, and 0 crests must be spent in ModeGoldOnly.
+		if c.Slots[wowthing.SlotChest].Catalyzed {
+			t.Fatalf("Champion chest should not be catalyzed under MinTrack=Hero: %+v", c.Slots[wowthing.SlotChest])
+		}
+		for _, spent := range c.Budget.CrestsSpent {
+			if spent > 0 {
+				t.Fatalf("expected 0 crests spent in ModeGoldOnly + Catalyst, got %+v", c.Budget.CrestsSpent)
+			}
+		}
+	}
+	if twoPcCand == nil {
+		t.Fatalf("expected a 2-piece catalyzed Hero loadout (Head + Shoulders), got %d candidates", len(gen.Candidates))
+	}
+
+	// Verify profileset generation emits tier IDs + bonus 13662 + redirected_base_stats for already-equipped catalyzed items.
+	profilesetSimc := GenerateProfilesetSimc(char, DefaultSimSettings(), []CandidateLoadout{*twoPcCand}, 2, 0.2, 0, "/tmp/r.json")
+	for _, want := range []string{
+		"head=,id=271456,",
+		"13662",
+		"redirected_base_stats=270378",
+		"shoulder=,id=271454,",
+		"redirected_base_stats=270380",
+	} {
+		if !strings.Contains(profilesetSimc, want) {
+			t.Fatalf("expected %q in catalyzed profileset simc, got:\n%s", want, profilesetSimc)
+		}
+	}
+
+	// Verify computeSwaps surfaces IsCatalyzed and CatalyzedFromName cleanly.
+	swaps := computeSwaps(char.EquippedItems, twoPcCand.Slots)
+	if len(swaps) != 2 || !swaps[0].IsCatalyzed || swaps[0].CatalyzedFromName == "" {
+		t.Fatalf("expected 2 catalyzed swaps with CatalyzedFromName, got %+v", swaps)
+	}
+
+	// Regression: Verify odd-tier (1pc/3pc) wasted Catalyst loadouts are excluded AND that catalyzing
+	// Chest+Legs (2pc) combines cleanly with bag upgrades in Shoulders + Back under large search spaces.
+	char.Currencies[upgrades.CatalystCurrencyID] = wowthing.CurrencyBalance{
+		CurrencyID: upgrades.CatalystCurrencyID, Name: upgrades.CatalystCurrencyName, Quantity: 3,
+	}
+	char.EquippedItems[wowthing.SlotChest] = wowthing.GearItem{
+		InstanceID: "eq-chest", Source: "equipped", Slot: wowthing.SlotChest,
+		ItemID: 275488, Name: "Hero Plate Chest", ItemLevel: 305,
+		InventoryType: wowthing.InvChest, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	char.EquippedItems[wowthing.SlotLegs] = wowthing.GearItem{
+		InstanceID: "eq-legs", Source: "equipped", Slot: wowthing.SlotLegs,
+		ItemID: 275494, Name: "Hero Plate Legs", ItemLevel: 305,
+		InventoryType: wowthing.InvLegs, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	char.EquippedItems[wowthing.SlotBack] = wowthing.GearItem{
+		InstanceID: "eq-back", Source: "equipped", Slot: wowthing.SlotBack,
+		ItemID: 275525, Name: "Preyhunter's Cloak", ItemLevel: 305,
+		InventoryType: wowthing.InvBack, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+	}
+	char.BagItems = []wowthing.GearItem{
+		{
+			InstanceID: "bag-pledge-sh", Source: "bag", Slot: 1,
+			ItemID: 272260, Name: "Pledgebearer's Pauldrons", ItemLevel: 305,
+			InventoryType: wowthing.InvShoulders, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		},
+		{
+			InstanceID: "bag-shawl", Source: "bag", Slot: 2,
+			ItemID: 275530, Name: "Preyhunter's Refined Shawl", ItemLevel: 305,
+			InventoryType: wowthing.InvBack, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+		},
+		{
+			InstanceID: "bag-mist-shroud", Source: "bag", Slot: 3,
+			ItemID: 275531, Name: "Miststalker's Shroud", ItemLevel: 305,
+			InventoryType: wowthing.InvBack, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+		},
+		{
+			InstanceID: "bag-pledge-back", Source: "bag", Slot: 4,
+			ItemID: 272230, Name: "Pledgebearer's Pall", ItemLevel: 305,
+			InventoryType: wowthing.InvBack, ClassID: ItemClassArmor, SubclassID: ArmorMisc,
+		},
+	}
+	// Simulate noisy Stage 0 where 2 other 305 cloaks beat Pall (4th of 4 equal-ilvl cloaks).
+	noisyScores := map[string]float64{
+		"bag-shawl@0":       200,
+		"bag-mist-shroud@0": 180,
+		"bag-pledge-back@0": -50,
+		"bag-pledge-sh@0":   120,
+	}
+	genCombo := GenerateLegalLoadoutsWithScores(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeGoldOnly,
+		MaxCombinations: 250,
+		Catalyst: upgrades.CatalystOptions{
+			Enabled:  true,
+			MinTrack: "Hero",
+		},
+	}, noisyScores)
+	foundBestCombo := false
+	for _, c := range genCombo.Candidates {
+		if c.Budget.CatalystChargesSpent == 1 || c.Budget.CatalystChargesSpent == 3 {
+			t.Fatalf("unexpected wasted odd-tier Catalyst candidate (%d charges): %+v", c.Budget.CatalystChargesSpent, c.Budget.CatalystSteps)
+		}
+		if c.Slots[wowthing.SlotChest].Catalyzed &&
+			c.Slots[wowthing.SlotLegs].Catalyzed &&
+			c.Slots[wowthing.SlotShoulders].BaseItem.ItemID == 272260 &&
+			c.Slots[wowthing.SlotBack].BaseItem.ItemID == 272230 {
+			foundBestCombo = true
+		}
+	}
+	if !foundBestCombo {
+		t.Fatalf("expected optimizer to include Chest[cat]+Legs[cat]+Pledgebearer's Pauldrons+Pledgebearer's Pall in candidates")
+	}
+
+	// Verify 0pc loadouts are capped to a modest safety quota (~10%, max 24) rather than starving 2pc/4pc loadouts.
+	if len(genCombo.Candidates) >= 40 {
+		nonTierCount := 0
+		for _, c := range genCombo.Candidates {
+			if c.Budget.CatalystChargesSpent == 0 {
+				nonTierCount++
+			}
+		}
+		if nonTierCount > len(genCombo.Candidates)/2 {
+			t.Fatalf("expected 2pc/4pc Catalyst loadouts to get majority of budget, but %d/%d were 0pc", nonTierCount, len(genCombo.Candidates))
+		}
+	}
+
+	// Verify dynamic ilvl cutoff: base cap 3 + all other items reaching >= the last kept item's ilvl
+	// (6 equal-ilvl 305 cloaks are ALL retained while 2 lower-ilvl 282 cloaks are pruned).
+	cloakPool := []upgrades.UpgradedItem{
+		{BaseItem: wowthing.GearItem{InstanceID: "eq-back", ItemID: 1001, ItemLevel: 305}, TargetItemLvl: 305},
+		{BaseItem: wowthing.GearItem{InstanceID: "b1", ItemID: 1002, ItemLevel: 305}, TargetItemLvl: 305},
+		{BaseItem: wowthing.GearItem{InstanceID: "b2", ItemID: 1003, ItemLevel: 305}, TargetItemLvl: 305},
+		{BaseItem: wowthing.GearItem{InstanceID: "b3", ItemID: 1004, ItemLevel: 305}, TargetItemLvl: 305},
+		{BaseItem: wowthing.GearItem{InstanceID: "b4", ItemID: 1005, ItemLevel: 305}, TargetItemLvl: 305},
+		{BaseItem: wowthing.GearItem{InstanceID: "b5", ItemID: 1006, ItemLevel: 305}, TargetItemLvl: 305},
+		{BaseItem: wowthing.GearItem{InstanceID: "low1", ItemID: 1007, ItemLevel: 282}, TargetItemLvl: 282},
+		{BaseItem: wowthing.GearItem{InstanceID: "low2", ItemID: 1008, ItemLevel: 282}, TargetItemLvl: 282},
+	}
+	cloakScores := map[string]float64{
+		"b1@0": 200, "b2@0": 150, "eq-back@0": 0, "b3@0": -10, "b4@0": -20, "b5@0": -30, "low1@0": -500, "low2@0": -600,
+	}
+	kept := applyPinAndCap(cloakPool, cloakPool[0].BaseItem, "", upgrades.ModeGoldOnly, 3, cloakScores, false)
+	if len(kept) != 6 {
+		t.Fatalf("expected all 6 ilvl-305 cloaks kept and both 282 cloaks pruned, got %d: %+v", len(kept), kept)
+	}
+	for _, u := range kept {
+		if u.TargetItemLvl < 305 {
+			t.Fatalf("expected low-ilvl cloak %+v to be pruned", u)
+		}
+	}
+}
+
+
 

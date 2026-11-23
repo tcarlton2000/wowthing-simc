@@ -224,6 +224,12 @@ func GenerateProfilesetSimc(
 	}
 	if iterations > 0 {
 		b.WriteString(fmt.Sprintf("iterations=%d\n", iterations))
+		// During fixed-iteration screening stages (Stage 0/1/2), remove random ±20% combat-length
+		// jitter to cut Monte Carlo variance ~3x on high-variance fight styles (HecticAddCleave /
+		// DungeonSlice) while Stage 3 (target_error) keeps Raidbots' exact default vary_combat_length=0.2.
+		if targetError <= 0 {
+			b.WriteString("vary_combat_length=0.0\n")
+		}
 	} else {
 		if targetError <= 0 {
 			targetError = s.TargetError
@@ -300,8 +306,9 @@ func GenerateProfilesetSimc(
 				continue
 			}
 
-			// Emit override only if slot changed item or upgrade rank vs baseline.
+			// Emit override only if slot changed item, upgrade rank, or Catalyst status vs baseline.
 			if hasEq && eq.InstanceID == u.BaseItem.InstanceID &&
+				!u.Catalyzed &&
 				(u.BaseItem.Upgrade == nil || u.TargetRank == u.BaseItem.Upgrade.CurrentRank) &&
 				u.TargetItemLvl == eq.ItemLevel {
 				continue
@@ -374,16 +381,23 @@ func formatUpgradedItemLine(slotKey string, u upgrades.UpgradedItem) string {
 		(u.BaseItem.Upgrade == nil || len(u.BaseItem.Upgrade.TrackBonusIDs) < u.TargetRank) {
 		explicitIlvl = u.TargetItemLvl
 	}
-	return formatItemLine(
+	redirectedBaseStats := 0
+	if u.Catalyzed && u.BaseItem.ItemID > 0 {
+		// Midnight Season 2 Matrix Catalyst preserves original secondary stats, sockets, & cantrips
+		// via redirected_base_stats=<original_item_id> (supported natively by both SimC and QE Live).
+		redirectedBaseStats = u.BaseItem.ItemID
+	}
+	return formatItemLineWithRedirect(
 		slotKey,
-		u.BaseItem.ItemID,
-		u.BaseItem.Name,
+		u.EffectiveItemID(),
+		u.EffectiveItemName(),
 		u.TargetBonusIDs,
 		u.BaseItem.EnchantmentIDs,
 		u.BaseItem.GemIDs,
 		u.BaseItem.CraftedStats,
 		u.BaseItem.Context,
 		explicitIlvl,
+		redirectedBaseStats,
 	)
 }
 
@@ -393,6 +407,16 @@ func formatItemLine(
 	name string,
 	bonusIDs, enchantIDs, gemIDs, craftedStats []int,
 	contextVal, explicitIlvl int,
+) string {
+	return formatItemLineWithRedirect(slotKey, itemID, name, bonusIDs, enchantIDs, gemIDs, craftedStats, contextVal, explicitIlvl, 0)
+}
+
+func formatItemLineWithRedirect(
+	slotKey string,
+	itemID int,
+	name string,
+	bonusIDs, enchantIDs, gemIDs, craftedStats []int,
+	contextVal, explicitIlvl, redirectedBaseStats int,
 ) string {
 	parts := []string{
 		fmt.Sprintf("%s=,id=%d", slotKey, itemID),
@@ -423,6 +447,9 @@ func formatItemLine(
 	}
 	if explicitIlvl > 0 {
 		parts = append(parts, fmt.Sprintf("ilevel=%d", explicitIlvl))
+	}
+	if redirectedBaseStats > 0 {
+		parts = append(parts, fmt.Sprintf("redirected_base_stats=%d", redirectedBaseStats))
 	}
 	_ = name
 	return strings.Join(parts, ",")

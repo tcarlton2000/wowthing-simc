@@ -1,4 +1,5 @@
 import type {
+  CatalystOptions,
   CharacterProfile,
   HealthResponse,
   PrepareCharacterResponse,
@@ -79,6 +80,7 @@ export const api = {
     character: CharacterProfile;
     mode: UpgradeMode;
     settings: SimSettings;
+    catalyst?: CatalystOptions;
     excludedInstanceIds?: string[];
     pinnedBySlot?: Record<number, string>;
     maxCombinations?: number;

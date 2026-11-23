@@ -6,6 +6,7 @@ import { RaidbotsExport } from './components/RaidbotsExport';
 import { SimConfigurator } from './components/SimConfigurator';
 import { SimResults } from './components/SimResults';
 import type {
+  CatalystOptions,
   CharacterProfile,
   HealthResponse,
   OptimizationResult,
@@ -15,6 +16,13 @@ import type {
   UpgradeMode,
   UserCharactersResponse,
 } from './types/api';
+
+const DEFAULT_CATALYST: CatalystOptions = {
+  enabled: false,
+  minTrack: 'Hero',
+  maxCharges: 0,
+  allowedSlots: [1, 3, 5, 10, 7],
+};
 
 const DEFAULT_SETTINGS: SimSettings = {
   engine: 'simc',
@@ -56,6 +64,8 @@ export function App() {
 
   const [upgradeMode, setUpgradeMode] = useState<UpgradeMode>('existing');
   const [simSettings, setSimSettings] = useState<SimSettings>(DEFAULT_SETTINGS);
+  const [catalystOptions, setCatalystOptions] = useState<CatalystOptions>(DEFAULT_CATALYST);
+  const [availableCatalystCharges, setAvailableCatalystCharges] = useState<number>(0);
 
   const [activeJob, setActiveJob] = useState<SimJob | null>(null);
   const [activeResult, setActiveResult] = useState<OptimizationResult | null>(null);
@@ -156,6 +166,15 @@ export function App() {
       setSelectedChar(prepared.character);
       setRawSimc(prepared.rawSimc);
       setWarbandDiscounts(prepared.warbandDiscounts);
+      const charges =
+        prepared.availableCatalystCharges ??
+        prepared.character.currencies[String(rules?.catalystCurrencyId ?? 3465)]?.quantity ??
+        0;
+      setAvailableCatalystCharges(charges);
+      setCatalystOptions((prev) => ({
+        ...prev,
+        maxCharges: charges > 0 ? charges : prev.maxCharges,
+      }));
       setSimSettings((prev) => ({
         ...prev,
         engine: prepared.character.role === 'heal' ? 'qe-live' : 'simc',
@@ -176,6 +195,15 @@ export function App() {
       setSelectedChar(prepared.character);
       setRawSimc(prepared.rawSimc);
       setWarbandDiscounts(prepared.warbandDiscounts);
+      const charges =
+        prepared.availableCatalystCharges ??
+        prepared.character.currencies[String(rules?.catalystCurrencyId ?? 3465)]?.quantity ??
+        0;
+      setAvailableCatalystCharges(charges);
+      setCatalystOptions((prev) => ({
+        ...prev,
+        maxCharges: charges > 0 ? charges : prev.maxCharges,
+      }));
       setSimSettings((prev) => ({
         ...prev,
         engine: prepared.character.role === 'heal' ? 'qe-live' : 'simc',
@@ -207,6 +235,7 @@ export function App() {
         character: selectedChar,
         mode: upgradeMode,
         settings: simSettings,
+        catalyst: catalystOptions,
         excludedInstanceIds: Array.from(excludedIds),
       });
       setActiveJob(job);
@@ -301,11 +330,14 @@ export function App() {
               characterRole={selectedChar.role}
               mode={upgradeMode}
               settings={simSettings}
+              catalyst={catalystOptions}
+              availableCatalystCharges={availableCatalystCharges}
               simcAvailable={Boolean(health?.simcOk)}
               qeAvailable={Boolean(health?.qeOk)}
               running={isRunning}
               onModeChange={setUpgradeMode}
               onSettingsChange={setSimSettings}
+              onCatalystChange={setCatalystOptions}
               onRunSim={handleRunSim}
             />
           </div>

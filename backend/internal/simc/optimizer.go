@@ -17,10 +17,11 @@ type CandidateLoadout struct {
 
 // OptimizeOptions controls candidate generation and pruning bounds.
 type OptimizeOptions struct {
-	Mode                upgrades.Mode  `json:"mode"`
-	MaxCombinations     int            `json:"maxCombinations"`
-	ExcludedInstanceIDs map[string]bool `json:"excludedInstanceIds,omitempty"`
-	PinnedBySlot        map[int]string `json:"pinnedBySlot,omitempty"` // slot -> instanceId
+	Mode                upgrades.Mode            `json:"mode"`
+	MaxCombinations     int                      `json:"maxCombinations"`
+	ExcludedInstanceIDs map[string]bool          `json:"excludedInstanceIds,omitempty"`
+	PinnedBySlot        map[int]string           `json:"pinnedBySlot,omitempty"` // slot -> instanceId
+	Catalyst            upgrades.CatalystOptions `json:"catalyst,omitempty"`
 }
 
 // GenerationResult reports the generated legal loadouts and whether deterministic pre-pruning was applied.
@@ -48,9 +49,27 @@ var singleSlotToInvType = []struct {
 	{wowthing.SlotFeet, []int{wowthing.InvFeet}},
 }
 
-// VariantKey uniquely identifies an item instance at a specific target upgrade rank.
+// VariantKey uniquely identifies an item instance at a specific target upgrade rank and Catalyst state.
 func VariantKey(u upgrades.UpgradedItem) string {
+	if u.Catalyzed {
+		return fmt.Sprintf("%s@%d#cat", u.BaseItem.InstanceID, u.TargetRank)
+	}
 	return fmt.Sprintf("%s@%d", u.BaseItem.InstanceID, u.TargetRank)
+}
+
+func lookupVariantDPS(u upgrades.UpgradedItem, variantDPS map[string]float64) float64 {
+	if len(variantDPS) == 0 {
+		return 0
+	}
+	if v, ok := variantDPS[VariantKey(u)]; ok {
+		return v
+	}
+	// Midnight S2 catalyzed pieces retain the original item's exact stats via redirected_base_stats,
+	// so if only the base variant was screened in Stage 0, inherit its measured stat-weight DPS delta.
+	if u.Catalyzed {
+		return variantDPS[fmt.Sprintf("%s@%d", u.BaseItem.InstanceID, u.TargetRank)]
+	}
+	return 0
 }
 
 // WeaponComboKey uniquely identifies a complete weapon setup (2H, MH+OH, or DW 1H+1H) for Stage 0 scoring.
@@ -130,7 +149,7 @@ func EstimateRawSearchSpace(char wowthing.CharacterProfile, rules upgrades.Seaso
 	weapons := 0
 	for _, slot := range equippedSlotOrder {
 		if it, ok := char.EquippedItems[slot]; ok && it.ItemID > 0 {
-			n := len(upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char))
+			n := len(upgrades.CandidateUpgradesWithCatalyst(it, opts.Mode, rules, slotHW, char, opts.Catalyst))
 			if isWeaponInvType(it.InventoryType) {
 				weapons += n
 			} else {
@@ -142,7 +161,7 @@ func EstimateRawSearchSpace(char wowthing.CharacterProfile, rules upgrades.Seaso
 		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) || !isBagItemSpecCompatible(it, char.ActiveSpecID) {
 			continue
 		}
-		n := len(upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char))
+		n := len(upgrades.CandidateUpgradesWithCatalyst(it, opts.Mode, rules, slotHW, char, opts.Catalyst))
 		if isWeaponInvType(it.InventoryType) {
 			if ClassifyWeapon(it, char.ActiveSpecID) != "" {
 				weapons += n
@@ -464,6 +483,7 @@ func GenerateLegalLoadoutsWithScores(
 	}
 
 	slotHW := upgrades.ResolveSlotHighWater(char)
+	maxCatalyst := upgrades.EffectiveCatalystCharges(char, rules, opts.Catalyst)
 
 	// Gather all candidate GearItems (equipped + non-excluded equippable bag items).
 	allItems := make([]wowthing.GearItem, 0, len(char.EquippedItems)+len(char.BagItems))
@@ -482,12 +502,12 @@ func GenerateLegalLoadoutsWithScores(
 		allItems = append(allItems, it)
 	}
 
-	// Build upgraded variants for every candidate item.
+	// Build upgraded (and optional Matrix Catalyst) variants for every candidate item.
 	variantsByInvType := make(map[int][]upgrades.UpgradedItem)
 	weaponVariants := make([]upgrades.UpgradedItem, 0)
 
 	for _, it := range allItems {
-		cands := upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char)
+		cands := upgrades.CandidateUpgradesWithCatalyst(it, opts.Mode, rules, slotHW, char, opts.Catalyst)
 		if isWeaponInvType(it.InventoryType) {
 			if ClassifyWeapon(it, char.ActiveSpecID) != "" {
 				weaponVariants = append(weaponVariants, cands...)
@@ -504,18 +524,22 @@ func GenerateLegalLoadoutsWithScores(
 	// 4. Weapon pair (MainHand, optional OffHand)
 	groups := make([][]slotChoice, 0, 13)
 
-	// Single armor/jewelry slots (tighter cap of 3 when DPS-guided to prevent combinatorial blowup).
+	// Single armor/jewelry slots: start with a compact base cap of 3 (4 on Catalyst-eligible tier
+	// slots), and automatically include every additional item in the slot that can reach >= the
+	// item level of the last kept item so equal-ilvl contenders are never arbitrarily cut off.
 	perSlotCap := 3
-	if len(variantDPS) == 0 {
-		perSlotCap = 4
-	}
 	for _, mapping := range singleSlotToInvType {
 		var pool []upgrades.UpgradedItem
 		for _, invT := range mapping.invTypes {
 			pool = append(pool, variantsByInvType[invT]...)
 		}
 		pool = pruneDominatedVariants(pool, true)
-		pool = applyPinAndCap(pool, char.EquippedItems[mapping.slot], opts.PinnedBySlot[mapping.slot], opts.Mode, perSlotCap, variantDPS)
+		preserveCatalyst := maxCatalyst > 0 && upgrades.IsTierSlot(mapping.slot)
+		slotCap := perSlotCap
+		if preserveCatalyst && slotCap < 4 {
+			slotCap = 4
+		}
+		pool = applyPinAndCap(pool, char.EquippedItems[mapping.slot], opts.PinnedBySlot[mapping.slot], opts.Mode, slotCap, variantDPS, preserveCatalyst)
 		if len(pool) == 0 {
 			continue
 		}
@@ -524,7 +548,7 @@ func GenerateLegalLoadoutsWithScores(
 			choices = append(choices, slotChoice{
 				assignments: map[int]upgrades.UpgradedItem{mapping.slot: u},
 				scoreIlvl:   u.TargetItemLvl,
-				scoreDPS:    variantDPS[VariantKey(u)],
+				scoreDPS:    lookupVariantDPS(u, variantDPS),
 			})
 		}
 		groups = append(groups, choices)
@@ -535,7 +559,7 @@ func GenerateLegalLoadoutsWithScores(
 	eqR1 := char.EquippedItems[wowthing.SlotRing1]
 	eqR2 := char.EquippedItems[wowthing.SlotRing2]
 	ringPool := pruneRingVariants(variantsByInvType[wowthing.InvFinger], eqR1, eqR2)
-	ringPool = applyPairPoolCap(ringPool, eqR1, eqR2, opts.Mode, 5, variantDPS)
+	ringPool = applyPairPoolCap(ringPool, eqR1, eqR2, opts.Mode, 4, variantDPS)
 	if ringPairs := buildUnorderedPairs(
 		wowthing.SlotRing1, wowthing.SlotRing2, ringPool, eqR1, eqR2,
 	); len(ringPairs) > 0 {
@@ -549,7 +573,7 @@ func GenerateLegalLoadoutsWithScores(
 	// Trinkets (unordered pairs; align slots with currently equipped trinkets to avoid phantom swaps)
 	trinketPool := pruneDominatedVariants(variantsByInvType[wowthing.InvTrinket], true)
 	trinketPool = applyPairPoolCap(trinketPool,
-		char.EquippedItems[wowthing.SlotTrinket1], char.EquippedItems[wowthing.SlotTrinket2], opts.Mode, 5, variantDPS)
+		char.EquippedItems[wowthing.SlotTrinket1], char.EquippedItems[wowthing.SlotTrinket2], opts.Mode, 4, variantDPS)
 	if trinketPairs := buildUnorderedPairs(
 		wowthing.SlotTrinket1, wowthing.SlotTrinket2, trinketPool,
 		char.EquippedItems[wowthing.SlotTrinket1], char.EquippedItems[wowthing.SlotTrinket2],
@@ -587,35 +611,43 @@ func GenerateLegalLoadoutsWithScores(
 		})
 	}
 
-	// Iteratively tighten per-group fanout if Cartesian product is huge so ALL slots stay represented.
+	// Tightening fanout: keep a compact base of 3 choices per slot (4 on Catalyst-eligible tier slots)
+	// PLUS any additional choices reaching >= the item level of the last kept choice, so equal-ilvl
+	// contenders (e.g. 4+ equal-ilvl cloaks or rings) are never dropped while low-ilvl clutter is pruned.
 	rawSpace := calcGroupProduct(groups)
 	pruned := false
 	pruneReason := ""
 	if rawSpace > maxCombos*2 {
 		pruned = true
-		for capVal := 3; capVal >= 2 && calcGroupProduct(groups) > maxCombos*4; capVal-- {
-			for gi := range groups {
-				if len(groups[gi]) > capVal {
-					groups[gi] = keepBaselineAndTop(groups[gi], char.EquippedItems, capVal)
-				}
+		for gi := range groups {
+			limit := 3
+			if maxCatalyst > 0 && hasCatalyzedChoice(groups[gi]) {
+				limit = 4
+			}
+			if len(groups[gi]) > limit {
+				groups[gi] = keepBaselineAndTop(groups[gi], char.EquippedItems, limit, maxCatalyst > 0)
 			}
 		}
 		pruneReason = fmt.Sprintf("Large search space (%d combinations) smart-pruned via Stage 0 per-slot screening and top-%d beam search.", rawSpace, maxCombos)
 	}
 
 	// Best-first beam enumeration across slot groups (replaces blind DFS so later branches like
-	// alternate ring/trinket/weapon pairings are never truncated before being explored).
-	type partialLoadout struct {
-		slots      map[int]upgrades.UpgradedItem
-		scoreDPS   float64
-		scoreIlvl  int
-		goldCost   int64
-		isBaseline bool
+	// alternate ring/trinket/weapon pairings and multi-piece Catalyst tier set completions are
+	// never truncated before being explored).
+	beamLimit := maxCombos * 4
+	if beamLimit < 400 {
+		beamLimit = 400
 	}
 
-	beamLimit := maxCombos * 2
-	if beamLimit < 200 {
-		beamLimit = 200
+	// Precompute how many tier slots remain after each group index so dead odd-tier Catalyst
+	// branches (1pc/3pc that can never reach 2pc/4pc) are pruned immediately after the last tier
+	// slot instead of wasting beam capacity through Feet, Rings, Trinkets, and Weapons.
+	remTierSlots := make([]int, len(groups))
+	for gi := len(groups) - 2; gi >= 0; gi-- {
+		remTierSlots[gi] = remTierSlots[gi+1]
+		if groupIsTierSlot(groups[gi+1]) {
+			remTierSlots[gi]++
+		}
 	}
 
 	beam := []partialLoadout{{
@@ -623,10 +655,11 @@ func GenerateLegalLoadoutsWithScores(
 		isBaseline: true,
 	}}
 
-	for _, group := range groups {
+	for gi, group := range groups {
 		if len(group) == 0 {
 			continue
 		}
+		remTier := remTierSlots[gi]
 		nextBeam := make([]partialLoadout, 0, minInt(len(beam)*len(group), beamLimit*2))
 		for _, partial := range beam {
 			for _, choice := range group {
@@ -635,52 +668,48 @@ func GenerateLegalLoadoutsWithScores(
 					merged[s] = u
 				}
 				choiceGold := partial.goldCost
+				choiceCatalyst := partial.catalystCharges
+				choiceTier := partial.tierCount
 				choiceBaseline := partial.isBaseline
 				for s, u := range choice.assignments {
 					merged[s] = u
 					choiceGold += u.GoldCost
+					if u.Catalyzed {
+						choiceCatalyst++
+					}
+					if upgrades.IsTierSlot(s) && (u.Catalyzed || upgrades.IsTierSetItem(u.EffectiveItemID())) {
+						choiceTier++
+					}
 					if choiceBaseline {
 						eq, ok := char.EquippedItems[s]
-						if !ok || eq.InstanceID != u.BaseItem.InstanceID || u.TargetItemLvl != eq.ItemLevel {
+						if !ok || eq.InstanceID != u.BaseItem.InstanceID || u.TargetItemLvl != eq.ItemLevel || u.Catalyzed {
 							choiceBaseline = false
 						}
 					}
 				}
-				if choiceGold > char.Gold || !isPartialLegalityOK(merged) {
+				if choiceGold > char.Gold || choiceCatalyst > maxCatalyst || !isPartialLegalityOK(merged) {
+					continue
+				}
+				// Midnight S2 Matrix Catalyst preserves exact stats via redirected_base_stats, so spending
+				// a Catalyst charge to reach 5/5 tier pieces (or ending on 1pc/3pc with no tier slots left)
+				// gives zero stat or set-bonus gain while wasting a charge and beam capacity.
+				if choiceCatalyst > 0 && (choiceTier > 4 || (remTier == 0 && choiceTier != 2 && choiceTier != 4)) {
 					continue
 				}
 				nextBeam = append(nextBeam, partialLoadout{
-					slots:      merged,
-					scoreDPS:   partial.scoreDPS + choice.scoreDPS,
-					scoreIlvl:  partial.scoreIlvl + choice.scoreIlvl,
-					goldCost:   choiceGold,
-					isBaseline: choiceBaseline,
+					slots:           merged,
+					scoreDPS:        partial.scoreDPS + choice.scoreDPS,
+					scoreIlvl:       partial.scoreIlvl + choice.scoreIlvl,
+					goldCost:        choiceGold,
+					catalystCharges: choiceCatalyst,
+					tierCount:       choiceTier,
+					isBaseline:      choiceBaseline,
 				})
 			}
 		}
 		if len(nextBeam) > beamLimit {
 			pruned = true
-			sort.SliceStable(nextBeam, func(i, j int) bool {
-				if nextBeam[i].scoreDPS != nextBeam[j].scoreDPS {
-					return nextBeam[i].scoreDPS > nextBeam[j].scoreDPS
-				}
-				return nextBeam[i].scoreIlvl > nextBeam[j].scoreIlvl
-			})
-			trimmed := make([]partialLoadout, 0, beamLimit)
-			hasBase := false
-			for _, p := range nextBeam {
-				if len(trimmed) < beamLimit {
-					trimmed = append(trimmed, p)
-					if p.isBaseline {
-						hasBase = true
-					}
-				} else if !hasBase && p.isBaseline {
-					trimmed[len(trimmed)-1] = p
-					hasBase = true
-					break
-				}
-			}
-			nextBeam = trimmed
+			nextBeam = trimPartialBeam(nextBeam, beamLimit, maxCatalyst > 0, remTier == 0)
 		}
 		beam = nextBeam
 		if len(beam) == 0 {
@@ -689,15 +718,23 @@ func GenerateLegalLoadoutsWithScores(
 	}
 
 	// Finalize legal, budget-feasible candidates sorted by Stage 0 estimated DPS / ilvl.
-	sort.SliceStable(beam, func(i, j int) bool {
-		if beam[i].scoreDPS != beam[j].scoreDPS {
-			return beam[i].scoreDPS > beam[j].scoreDPS
+	// Reserve a compact baseline/0pc quota (~10%, capped at 24) when 2pc/4pc Catalyst loadouts exist
+	// so ~90% of maxCombos explores the best 2pc/4pc + off-piece gear combinations instead of wasting
+	// half the simulation budget on 0pc loadouts.
+	filteredBeam := beam
+	if maxCatalyst > 0 {
+		filteredBeam = make([]partialLoadout, 0, len(beam))
+		for _, p := range beam {
+			if p.catalystCharges > 0 && p.tierCount != 2 && p.tierCount != 4 {
+				continue
+			}
+			filteredBeam = append(filteredBeam, p)
 		}
-		return beam[i].scoreIlvl > beam[j].scoreIlvl
-	})
+	}
+	orderedBeam := orderFinalCandidates(filteredBeam, maxCombos, maxCatalyst > 0)
 
-	candidates := make([]CandidateLoadout, 0, minInt(maxCombos, len(beam)))
-	for _, p := range beam {
+	candidates := make([]CandidateLoadout, 0, minInt(maxCombos, len(orderedBeam)))
+	for _, p := range orderedBeam {
 		if len(candidates) >= maxCombos {
 			pruned = true
 			if pruneReason == "" {
@@ -708,7 +745,7 @@ func GenerateLegalLoadoutsWithScores(
 		if !isLoadoutGloballyLegal(p.slots) {
 			continue
 		}
-		budget := upgrades.CheckLoadoutBudget(p.slots, opts.Mode, rules, char.Gold, char.Currencies)
+		budget := upgrades.CheckLoadoutBudgetWithCatalyst(p.slots, opts.Mode, rules, char.Gold, char.Currencies, maxCatalyst)
 		if !budget.Affordable {
 			continue
 		}
@@ -738,6 +775,190 @@ func isWeaponInvType(invType int) bool {
 	}
 }
 
+type partialLoadout struct {
+	slots           map[int]upgrades.UpgradedItem
+	scoreDPS        float64
+	scoreIlvl       int
+	goldCost        int64
+	catalystCharges int
+	tierCount       int
+	isBaseline      bool
+}
+
+func sortPartialLoadouts(list []partialLoadout) {
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].scoreDPS != list[j].scoreDPS {
+			return list[i].scoreDPS > list[j].scoreDPS
+		}
+		if list[i].scoreIlvl != list[j].scoreIlvl {
+			return list[i].scoreIlvl > list[j].scoreIlvl
+		}
+		return list[i].catalystCharges < list[j].catalystCharges
+	})
+}
+
+func groupIsTierSlot(group []slotChoice) bool {
+	if len(group) == 0 {
+		return false
+	}
+	for slot := range group[0].assignments {
+		if upgrades.IsTierSlot(slot) {
+			return true
+		}
+	}
+	return false
+}
+
+func trimPartialBeam(nextBeam []partialLoadout, beamLimit int, stratifyTier bool, tierSlotsDone bool) []partialLoadout {
+	if len(nextBeam) <= beamLimit {
+		return nextBeam
+	}
+	var ordered []partialLoadout
+	if stratifyTier && tierSlotsDone {
+		ordered = orderFinalCandidates(nextBeam, beamLimit, true)
+	} else {
+		ordered = orderFinalBeam(nextBeam, stratifyTier)
+	}
+	trimmed := make([]partialLoadout, 0, beamLimit)
+	hasBase := false
+	for _, p := range ordered {
+		if len(trimmed) < beamLimit {
+			trimmed = append(trimmed, p)
+			if p.isBaseline {
+				hasBase = true
+			}
+		} else if !hasBase && p.isBaseline {
+			trimmed[len(trimmed)-1] = p
+			hasBase = true
+			break
+		}
+	}
+	return trimmed
+}
+
+// orderFinalCandidates prioritizes 4pc and 2pc loadouts when Catalyst is active while reserving
+// a modest safety quota (~10%, capped at 24) for 0pc/uncatalyzed loadouts so non-tier combinations
+// don't consume half the simulation budget needed to explore 2pc/4pc + off-piece upgrades.
+func orderFinalCandidates(beam []partialLoadout, budget int, stratifyTier bool) []partialLoadout {
+	if !stratifyTier {
+		out := append([]partialLoadout(nil), beam...)
+		sortPartialLoadouts(out)
+		return out
+	}
+
+	var tier4, tier2, other []partialLoadout
+	for _, p := range beam {
+		switch {
+		case p.tierCount >= 4:
+			tier4 = append(tier4, p)
+		case p.tierCount >= 2:
+			tier2 = append(tier2, p)
+		default:
+			other = append(other, p)
+		}
+	}
+	if len(tier4) == 0 && len(tier2) == 0 {
+		out := append([]partialLoadout(nil), beam...)
+		sortPartialLoadouts(out)
+		return out
+	}
+
+	sortPartialLoadouts(tier4)
+	sortPartialLoadouts(tier2)
+	sortPartialLoadouts(other)
+
+	otherQuota := budget / 10
+	if otherQuota < 8 {
+		otherQuota = 8
+	}
+	if otherQuota > 24 {
+		otherQuota = 24
+	}
+	if otherQuota > len(other) {
+		otherQuota = len(other)
+	}
+
+	out := make([]partialLoadout, 0, len(beam))
+	// Emit top 4pc and 2pc loadouts first (interleaving 2:1 when both exist), then the 0pc/other quota,
+	// then any remaining leftovers in case budget exceeds the prioritized pool.
+	i4, i2 := 0, 0
+	tierBudget := budget - otherQuota
+	if tierBudget < 0 {
+		tierBudget = 0
+	}
+	for len(out) < tierBudget && (i4 < len(tier4) || i2 < len(tier2)) {
+		for k := 0; k < 2 && i4 < len(tier4) && len(out) < tierBudget; k++ {
+			out = append(out, tier4[i4])
+			i4++
+		}
+		if i2 < len(tier2) && len(out) < tierBudget {
+			out = append(out, tier2[i2])
+			i2++
+		}
+	}
+	out = append(out, other[:otherQuota]...)
+	// Append any remaining candidates in priority order in case budget wasn't yet filled.
+	out = append(out, tier4[i4:]...)
+	out = append(out, tier2[i2:]...)
+	out = append(out, other[otherQuota:]...)
+	return out
+}
+
+// orderFinalBeam orders beam loadouts. When Catalyst is active, interleaves buckets by achieved tier count
+// (prioritizing 4pc and 2pc completions alongside 3pc/1pc/0pc) so non-additive tier set bonuses are never
+// crowded out by small single-slot secondary-stat deltas before SimulationCraft / QE Live evaluates them.
+func orderFinalBeam(beam []partialLoadout, stratifyTier bool) []partialLoadout {
+	if !stratifyTier {
+		out := append([]partialLoadout(nil), beam...)
+		sortPartialLoadouts(out)
+		return out
+	}
+
+	buckets := make(map[int][]partialLoadout, 5)
+	for _, p := range beam {
+		tc := p.tierCount
+		if tc > 4 {
+			tc = 4
+		}
+		buckets[tc] = append(buckets[tc], p)
+	}
+	for tc := range buckets {
+		sortPartialLoadouts(buckets[tc])
+	}
+
+	// Interleave order: 4pc first, then 2pc, then 0pc/3pc/1pc so every tier milestone gets fair representation.
+	tierOrder := []int{4, 2, 3, 1, 0}
+	idx := make(map[int]int, 5)
+	out := make([]partialLoadout, 0, len(beam))
+	for len(out) < len(beam) {
+		progressed := false
+		for _, tc := range tierOrder {
+			b := buckets[tc]
+			i := idx[tc]
+			if i < len(b) {
+				out = append(out, b[i])
+				idx[tc] = i + 1
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return out
+}
+
+func hasCatalyzedChoice(group []slotChoice) bool {
+	for _, sc := range group {
+		for _, u := range sc.assignments {
+			if u.Catalyzed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func applyPinAndCap(
 	pool []upgrades.UpgradedItem,
 	equipped wowthing.GearItem,
@@ -745,6 +966,7 @@ func applyPinAndCap(
 	mode upgrades.Mode,
 	maxPerSlot int,
 	variantDPS map[string]float64,
+	preserveCatalyst bool,
 ) []upgrades.UpgradedItem {
 	if pinnedInstanceID != "" {
 		var pinned []upgrades.UpgradedItem
@@ -757,12 +979,17 @@ func applyPinAndCap(
 			pool = pinned
 		}
 	}
-	// In gold-only mode, each item is strictly better at its highest free-crest rank.
+	// In gold-only mode, each (item, catalyzed) pair is strictly better at its highest free-crest rank.
 	if mode == upgrades.ModeGoldOnly {
-		bestByInst := make(map[string]upgrades.UpgradedItem)
+		type instCatKey struct {
+			inst string
+			cat  bool
+		}
+		bestByInst := make(map[instCatKey]upgrades.UpgradedItem)
 		for _, u := range pool {
-			if prev, ok := bestByInst[u.BaseItem.InstanceID]; !ok || u.TargetItemLvl > prev.TargetItemLvl {
-				bestByInst[u.BaseItem.InstanceID] = u
+			k := instCatKey{u.BaseItem.InstanceID, u.Catalyzed}
+			if prev, ok := bestByInst[k]; !ok || u.TargetItemLvl > prev.TargetItemLvl {
+				bestByInst[k] = u
 			}
 		}
 		pool = pool[:0]
@@ -772,32 +999,104 @@ func applyPinAndCap(
 	}
 
 	sort.SliceStable(pool, func(i, j int) bool {
-		di, dj := variantDPS[VariantKey(pool[i])], variantDPS[VariantKey(pool[j])]
+		di, dj := lookupVariantDPS(pool[i], variantDPS), lookupVariantDPS(pool[j], variantDPS)
 		if di != dj {
 			return di > dj
 		}
 		if pool[i].TargetItemLvl != pool[j].TargetItemLvl {
 			return pool[i].TargetItemLvl > pool[j].TargetItemLvl
 		}
-		return pool[i].CrestCost < pool[j].CrestCost
+		if pool[i].CrestCost != pool[j].CrestCost {
+			return pool[i].CrestCost < pool[j].CrestCost
+		}
+		// Prefer un-catalyzed on exact ties.
+		if pool[i].Catalyzed != pool[j].Catalyzed {
+			return !pool[i].Catalyzed
+		}
+		return false
 	})
 
 	if len(pool) <= maxPerSlot {
 		return pool
 	}
 
-	// Ensure equipped item baseline is preserved when trimming.
+	// Ensure equipped baseline (and top catalyzed option(s) when Catalyst is active) are preserved when trimming.
 	out := make([]upgrades.UpgradedItem, 0, maxPerSlot)
-	hasEq := false
-	for _, u := range pool {
-		if len(out) < maxPerSlot {
-			out = append(out, u)
-			if u.BaseItem.InstanceID == equipped.InstanceID {
-				hasEq = true
+	used := make(map[int]bool, maxPerSlot)
+	addIdx := func(i int) {
+		if !used[i] && len(out) < maxPerSlot {
+			used[i] = true
+			out = append(out, pool[i])
+		}
+	}
+
+	if preserveCatalyst {
+		// Reserve best uncatalyzed + best catalyzed first so tier completions are always explored.
+		for i, u := range pool {
+			if !u.Catalyzed {
+				addIdx(i)
+				break
 			}
-		} else if !hasEq && u.BaseItem.InstanceID == equipped.InstanceID {
-			out[len(out)-1] = u
-			hasEq = true
+		}
+		for i, u := range pool {
+			if u.Catalyzed {
+				addIdx(i)
+				break
+			}
+		}
+	}
+	// Fill remaining base slots in score order.
+	for i := range pool {
+		if len(out) >= maxPerSlot {
+			break
+		}
+		addIdx(i)
+	}
+
+	// Compute ilvl cutoff from the last item in the top-maxPerSlot ranked set (BEFORE appending an
+	// under-leveled equipped baseline), then include every additional distinct item/Catalyst state
+	// that can reach >= cutoffIlvl so equal-ilvl contenders are never arbitrarily cut off.
+	if len(out) > 0 {
+		cutoffIlvl := out[len(out)-1].TargetItemLvl
+		type instCatKey struct {
+			inst string
+			cat  bool
+		}
+		seenInstCat := make(map[instCatKey]bool, len(out))
+		for _, u := range out {
+			seenInstCat[instCatKey{u.BaseItem.InstanceID, u.Catalyzed}] = true
+		}
+		for i, u := range pool {
+			if used[i] || u.TargetItemLvl < cutoffIlvl {
+				continue
+			}
+			k := instCatKey{u.BaseItem.InstanceID, u.Catalyzed}
+			if seenInstCat[k] {
+				continue
+			}
+			seenInstCat[k] = true
+			used[i] = true
+			out = append(out, u)
+		}
+	}
+
+	// Always preserve equipped uncatalyzed baseline without evicting any top-ranked item.
+	if equipped.InstanceID != "" {
+		hasEq := false
+		for _, u := range out {
+			if u.BaseItem.InstanceID == equipped.InstanceID && !u.Catalyzed {
+				hasEq = true
+				break
+			}
+		}
+		if !hasEq {
+			for i, u := range pool {
+				if u.BaseItem.InstanceID == equipped.InstanceID && !u.Catalyzed {
+					used[i] = true
+					out = append(out, u)
+					break
+				}
+			}
 		}
 	}
 	return out
@@ -837,17 +1136,25 @@ func applyPairPoolCap(
 		return pool
 	}
 	out := append([]upgrades.UpgradedItem(nil), pool[:maxPool]...)
-	ensureInst := func(id string) {
-		if id == "" {
-			return
+	cutoffIlvl := out[len(out)-1].TargetItemLvl
+	seenInst := make(map[string]bool, len(out)+2)
+	for _, u := range out {
+		seenInst[u.BaseItem.InstanceID] = true
+	}
+	// Include any additional distinct rings/trinkets that can reach >= the last kept item's ilvl.
+	for _, u := range pool[maxPool:] {
+		if u.TargetItemLvl >= cutoffIlvl && !seenInst[u.BaseItem.InstanceID] {
+			seenInst[u.BaseItem.InstanceID] = true
+			out = append(out, u)
 		}
-		for _, u := range out {
-			if u.BaseItem.InstanceID == id {
-				return
-			}
+	}
+	ensureInst := func(id string) {
+		if id == "" || seenInst[id] {
+			return
 		}
 		for _, u := range pool {
 			if u.BaseItem.InstanceID == id {
+				seenInst[id] = true
 				out = append(out, u)
 				return
 			}
@@ -1181,13 +1488,18 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 		return pool
 	}
 
-	// Step 1: Collapse multiple 0-crest variants per physical InstanceID to the highest 0-crest ilvl.
-	bestFreeByInst := make(map[string]upgrades.UpgradedItem)
+	// Step 1: Collapse multiple 0-crest variants per (InstanceID, Catalyzed) to the highest 0-crest ilvl.
+	type instCatKey struct {
+		inst string
+		cat  bool
+	}
+	bestFreeByInst := make(map[instCatKey]upgrades.UpgradedItem)
 	crestVariants := make([]upgrades.UpgradedItem, 0, len(pool))
 	for _, u := range pool {
 		if u.CrestCost == 0 {
-			if prev, ok := bestFreeByInst[u.BaseItem.InstanceID]; !ok || u.TargetItemLvl > prev.TargetItemLvl {
-				bestFreeByInst[u.BaseItem.InstanceID] = u
+			k := instCatKey{u.BaseItem.InstanceID, u.Catalyzed}
+			if prev, ok := bestFreeByInst[k]; !ok || u.TargetItemLvl > prev.TargetItemLvl {
+				bestFreeByInst[k] = u
 			}
 		} else {
 			crestVariants = append(crestVariants, u)
@@ -1204,7 +1516,7 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 		return stage1
 	}
 
-	// Step 2: Eliminate strictly dominated duplicate ItemID copies (same enchants, gems, crafted stats).
+	// Step 2: Eliminate strictly dominated duplicate ItemID copies (same enchants, gems, crafted stats, catalyst state).
 	out := make([]upgrades.UpgradedItem, 0, len(stage1))
 	for i, cand := range stage1 {
 		dominated := false
@@ -1212,7 +1524,7 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 			if i == j {
 				continue
 			}
-			if cand.BaseItem.ItemID != other.BaseItem.ItemID {
+			if cand.BaseItem.ItemID != other.BaseItem.ItemID || cand.Catalyzed != other.Catalyzed {
 				continue
 			}
 			// Never prune across different enchants, gems, or crafted secondary stats.
@@ -1279,7 +1591,7 @@ func sameIntSlice(a, b []int) bool {
 	return true
 }
 
-func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, limit int) []slotChoice {
+func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, limit int, preserveCatalyst bool) []slotChoice {
 	if len(items) <= limit {
 		return items
 	}
@@ -1303,24 +1615,68 @@ func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, 
 		}
 		for slot, u := range sc.assignments {
 			eq, ok := equipped[slot]
-			if !ok || eq.InstanceID != u.BaseItem.InstanceID {
+			if !ok || eq.InstanceID != u.BaseItem.InstanceID || u.Catalyzed {
 				return false
 			}
 		}
 		return true
 	}
-	out := make([]slotChoice, 0, limit)
-	hasBaseline := false
-	for _, sc := range items {
-		if len(out) < limit {
-			out = append(out, sc)
-			if isBaseline(sc) {
-				hasBaseline = true
+	isCatalyzed := func(sc slotChoice) bool {
+		for _, u := range sc.assignments {
+			if u.Catalyzed {
+				return true
 			}
-		} else if !hasBaseline && isBaseline(sc) {
-			out[len(out)-1] = sc
+		}
+		return false
+	}
+	out := make([]slotChoice, 0, limit+2)
+	used := make(map[int]bool, limit+2)
+	hasBaseline := false
+	hasCat := false
+	for i := 0; i < len(items) && len(out) < limit; i++ {
+		sc := items[i]
+		out = append(out, sc)
+		used[i] = true
+		if isBaseline(sc) {
 			hasBaseline = true
-			break
+		}
+		if isCatalyzed(sc) {
+			hasCat = true
+		}
+	}
+	// Include any remaining choices that reach >= the item level of the last kept choice
+	// (computed before appending an under-leveled baseline so low-ilvl equipped gear doesn't widen the cutoff).
+	if len(out) > 0 {
+		cutoffIlvl := out[len(out)-1].scoreIlvl
+		for i, sc := range items {
+			if !used[i] && sc.scoreIlvl >= cutoffIlvl {
+				out = append(out, sc)
+				used[i] = true
+				if isBaseline(sc) {
+					hasBaseline = true
+				}
+				if isCatalyzed(sc) {
+					hasCat = true
+				}
+			}
+		}
+	}
+	if !hasBaseline {
+		for i, sc := range items {
+			if !used[i] && isBaseline(sc) {
+				out = append(out, sc)
+				used[i] = true
+				break
+			}
+		}
+	}
+	if preserveCatalyst && !hasCat {
+		for i, sc := range items {
+			if !used[i] && isCatalyzed(sc) {
+				out = append(out, sc)
+				used[i] = true
+				break
+			}
 		}
 	}
 	return out

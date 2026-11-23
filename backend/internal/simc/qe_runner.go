@@ -188,7 +188,7 @@ func (r *Runner) runQEOptimization(
 			deltaPct = (delta / qeResp.BaselineScore) * 100.0
 		}
 		swaps := computeSwaps(char.EquippedItems, cand.Slots)
-		if len(swaps) == 0 && cand.Budget.TotalGoldCost == 0 {
+		if len(swaps) == 0 && cand.Budget.TotalGoldCost == 0 && cand.Budget.CatalystChargesSpent == 0 {
 			continue
 		}
 		ranked = append(ranked, RankedLoadout{
@@ -204,6 +204,9 @@ func (r *Runner) runQEOptimization(
 	sort.SliceStable(ranked, func(i, j int) bool {
 		if ranked[i].MeanDPS != ranked[j].MeanDPS {
 			return ranked[i].MeanDPS > ranked[j].MeanDPS
+		}
+		if ranked[i].Budget.CatalystChargesSpent != ranked[j].Budget.CatalystChargesSpent {
+			return ranked[i].Budget.CatalystChargesSpent < ranked[j].Budget.CatalystChargesSpent
 		}
 		if ranked[i].Budget.TotalGoldCost != ranked[j].Budget.TotalGoldCost {
 			return ranked[i].Budget.TotalGoldCost < ranked[j].Budget.TotalGoldCost

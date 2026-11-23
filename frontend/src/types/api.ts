@@ -1,5 +1,25 @@
 export type UpgradeMode = 'existing' | 'gold-only' | 'all-currency';
 
+export type CatalystMinTrack = 'Veteran' | 'Champion' | 'Hero' | 'Myth';
+
+export interface CatalystOptions {
+  enabled: boolean;
+  minTrack: CatalystMinTrack;
+  maxCharges: number;
+  allowedSlots: number[];
+}
+
+export interface CatalystStep {
+  instanceId: string;
+  slotName: string;
+  fromItemId: number;
+  fromItemName: string;
+  toItemId: number;
+  toItemName: string;
+  trackName: string;
+  itemLevel: number;
+}
+
 export interface UpgradeInfo {
   trackId: number;
   trackName: string;
@@ -117,6 +137,7 @@ export interface PrepareCharacterResponse {
   rawSimc: string;
   slotHighWater: Record<string, number>;
   warbandDiscounts: Record<string, boolean>;
+  availableCatalystCharges?: number;
 }
 
 export interface TrackRule {
@@ -133,6 +154,8 @@ export interface TrackRule {
 export interface SeasonRules {
   seasonKey: string;
   displayName: string;
+  catalystCurrencyId?: number;
+  catalystCurrencyName?: string;
   upConversionCost: number;
   upConversionYield: number;
   warbandDiscountPct: number;
@@ -204,6 +227,8 @@ export interface GearSwap {
   upgradedFromIlvl?: number;
   isItemSwap: boolean;
   isUpgraded: boolean;
+  isCatalyzed?: boolean;
+  catalyzedFromName?: string;
 }
 
 export interface CrestConversion {
@@ -237,6 +262,8 @@ export interface BudgetSummary {
   crestsSpent: Record<string, number>;
   conversions?: CrestConversion[];
   steps?: UpgradeStep[];
+  catalystChargesSpent?: number;
+  catalystSteps?: CatalystStep[];
 }
 
 export interface RankedLoadout {

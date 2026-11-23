@@ -290,3 +290,173 @@ describe('QE Live Healing Engine UI', () => {
   });
 });
 
+describe('Matrix Catalyst Configurator & Results UI', () => {
+  it('allows enabling Catalyst with Hero+ track filter and renders Catalyst conversions in results', () => {
+    const onCatalystChange = vi.fn();
+    render(
+      <SimConfigurator
+        characterRole="attack"
+        mode="gold-only"
+        settings={{
+          engine: 'simc',
+          fightStyle: 'Patchwerk',
+          targets: 1,
+          durationSec: 300,
+          targetError: 0.2,
+          iterations: 0,
+          bloodlust: true,
+          arcaneIntellect: true,
+          battleShout: true,
+          fortitude: true,
+          markOfTheWild: true,
+          chaosBrand: true,
+          mysticTouch: true,
+          skyfury: true,
+          huntersMark: true,
+          bleeding: true,
+          flask: '',
+          food: '',
+          augmentRune: false,
+          potion: '',
+        }}
+        catalyst={{
+          enabled: true,
+          minTrack: 'Hero',
+          maxCharges: 2,
+          allowedSlots: [1, 3, 5, 10, 7],
+        }}
+        availableCatalystCharges={3}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        onCatalystChange={onCatalystChange}
+        onRunSim={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Venomblight Manaflux/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Minimum Track/i), { target: { value: 'Myth' } });
+    expect(onCatalystChange).toHaveBeenCalledWith(expect.objectContaining({ minTrack: 'Myth' }));
+
+    const catResult: OptimizationResult = {
+      engine: 'simc',
+      metric: 'dps',
+      baselineDps: 180000,
+      winning: {
+        candidateId: 'c_1',
+        meanDps: 194500,
+        dpsDelta: 14500,
+        dpsDeltaPct: 8.06,
+        swaps: [
+          {
+            slotName: 'head',
+            fromItemId: 270378,
+            fromItemName: "Venomous Warmonger's Faceplate",
+            fromItemLevel: 305,
+            toItemId: 271456,
+            toItemName: 'Tempered Horns of the Jade Warlord',
+            toItemLevel: 305,
+            isItemSwap: false,
+            isUpgraded: false,
+            isCatalyzed: true,
+            catalyzedFromName: "Venomous Warmonger's Faceplate",
+          },
+        ],
+        budget: {
+          affordable: true,
+          totalGoldCost: 0,
+          crestsSpent: {},
+          catalystChargesSpent: 1,
+          catalystSteps: [
+            {
+              instanceId: 'eq-1',
+              slotName: 'head',
+              fromItemId: 270378,
+              fromItemName: "Venomous Warmonger's Faceplate",
+              toItemId: 271456,
+              toItemName: 'Tempered Horns of the Jade Warlord',
+              trackName: 'Hero',
+              itemLevel: 305,
+            },
+          ],
+        },
+      },
+      topCandidates: [
+        {
+          candidateId: 'c_1',
+          meanDps: 194500,
+          dpsDelta: 14500,
+          dpsDeltaPct: 8.06,
+          swaps: [
+            {
+              slotName: 'head',
+              fromItemId: 270378,
+              fromItemName: "Venomous Warmonger's Faceplate",
+              fromItemLevel: 305,
+              toItemId: 271456,
+              toItemName: 'Tempered Horns of the Jade Warlord',
+              toItemLevel: 305,
+              isItemSwap: false,
+              isUpgraded: false,
+              isCatalyzed: true,
+              catalyzedFromName: "Venomous Warmonger's Faceplate",
+            },
+          ],
+          budget: {
+            affordable: true,
+            totalGoldCost: 0,
+            crestsSpent: {},
+            catalystChargesSpent: 1,
+          },
+        },
+        {
+          candidateId: 'c_2',
+          meanDps: 194420,
+          dpsDelta: 14420,
+          dpsDeltaPct: 8.01,
+          swaps: [
+            {
+              slotName: 'back',
+              toItemId: 272230,
+              toItemName: "Pledgebearer's Pall",
+              toItemLevel: 305,
+              upgradedFromIlvl: 295,
+              isItemSwap: true,
+              isUpgraded: true,
+            },
+          ],
+          budget: {
+            affordable: true,
+            totalGoldCost: 90,
+            crestsSpent: {},
+            catalystChargesSpent: 0,
+          },
+        },
+      ],
+      totalCombinations: 8,
+      rawSearchSpace: 8,
+      pruned: false,
+      durationMs: 900,
+    };
+
+    render(
+      <SimResults
+        job={null}
+        result={catResult}
+        history={[]}
+        onCancel={vi.fn()}
+        onSelectHistory={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Matrix Catalyst Conversions \(1 charge\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Catalyzed from Venomous Warmonger's Faceplate/i)).toBeInTheDocument();
+    expect(screen.getByText('Catalyze')).toBeInTheDocument();
+    expect(screen.getByText(/Top Simulated Loadouts \(2\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Pledgebearer's Pall/i)).toBeInTheDocument();
+    expect(screen.getByText('90g')).toBeInTheDocument();
+  });
+});
+
+

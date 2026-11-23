@@ -102,6 +102,12 @@ export function CharacterOverview({
               : 'Missing'}
           </div>
         </div>
+        <div className="stat-box">
+          <div className="label">{rules?.catalystCurrencyName || 'Catalyst Charges'}</div>
+          <div className="value">
+            {character.currencies[String(rules?.catalystCurrencyId ?? 3465)]?.quantity ?? 0}
+          </div>
+        </div>
         {rules?.tracks.map((track) => {
           const bal = character.currencies[String(track.crestCurrencyId)];
           const hasDisc = warbandDiscounts[String(track.trackId)];

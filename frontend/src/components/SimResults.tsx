@@ -1,5 +1,33 @@
 import { useState } from 'react';
-import type { OptimizationResult, SimJob } from '../types/api';
+import type { GearSwap, OptimizationResult, RankedLoadout, SimJob } from '../types/api';
+
+function formatSwapAction(sw: GearSwap): string {
+  const actions: string[] = [];
+  if (sw.isItemSwap) actions.push('Equip');
+  if (sw.isCatalyzed) actions.push('Catalyze');
+  if (sw.isUpgraded) {
+    actions.push(`Upgrade ${sw.upgradedFromIlvl}→${sw.toItemLevel}`);
+  }
+  return actions.join(' + ');
+}
+
+function formatCandidateCost(cand: RankedLoadout): string {
+  const parts: string[] = [];
+  const gold = cand.budget?.totalGoldCost ?? 0;
+  if (gold > 0) {
+    parts.push(`${gold.toLocaleString()}g`);
+  }
+  const cat = cand.budget?.catalystChargesSpent ?? 0;
+  if (cat > 0) {
+    parts.push(`${cat} Catalyst`);
+  }
+  const crestsMap = cand.budget?.crestsSpent ?? {};
+  const totalCrests = Object.values(crestsMap).reduce((sum, n) => sum + (n || 0), 0);
+  if (totalCrests > 0) {
+    parts.push(`${totalCrests} Crests`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Free';
+}
 
 interface SimResultsProps {
   job: SimJob | null;
@@ -24,6 +52,9 @@ export function SimResults({
   const swaps = result?.winning?.swaps ?? [];
   const budgetSteps = result?.winning?.budget?.steps ?? [];
   const budgetConversions = result?.winning?.budget?.conversions ?? [];
+  const catalystSteps = result?.winning?.budget?.catalystSteps ?? [];
+  const catalystChargesSpent = result?.winning?.budget?.catalystChargesSpent ?? 0;
+  const topCandidates = result?.topCandidates ?? [];
 
   const copyWinningSimc = async () => {
     if (!result?.winning.winningSimc) return;
@@ -120,6 +151,12 @@ export function SimResults({
               <div className="label">Upgrade Gold Cost</div>
               <div className="value">{result.winning.budget.totalGoldCost.toLocaleString()}g</div>
             </div>
+            {catalystChargesSpent > 0 && (
+              <div className="stat-box">
+                <div className="label">Catalyst Charges</div>
+                <div className="value">{catalystChargesSpent}</div>
+              </div>
+            )}
             <div className="stat-box">
               <div className="label">Simulated Combos</div>
               <div className="value">{result.totalCombinations}</div>
@@ -151,19 +188,62 @@ export function SimResults({
                       </td>
                       <td>
                         <strong>{sw.toItemName}</strong> ({sw.toItemLevel})
+                        {sw.isCatalyzed && sw.catalyzedFromName && (
+                          <div className="small-muted">Catalyzed from {sw.catalyzedFromName}</div>
+                        )}
                       </td>
                       <td>
-                        {sw.isItemSwap && sw.isUpgraded
-                          ? `Equip + Upgrade from ${sw.upgradedFromIlvl}`
-                          : sw.isItemSwap
-                          ? 'Equip from Bags'
-                          : `Upgrade (${sw.upgradedFromIlvl} → ${sw.toItemLevel})`}
+                        {(() => {
+                          const actions: string[] = [];
+                          if (sw.isItemSwap) actions.push('Equip from Bags');
+                          if (sw.isCatalyzed) actions.push('Catalyze');
+                          if (sw.isUpgraded) {
+                            actions.push(`Upgrade (${sw.upgradedFromIlvl} → ${sw.toItemLevel})`);
+                          }
+                          return actions.join(' + ');
+                        })()}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+          )}
+
+          {catalystSteps.length > 0 && (
+            <>
+              <h3>Matrix Catalyst Conversions ({catalystSteps.length} charge{catalystSteps.length === 1 ? '' : 's'})</h3>
+              <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
+                Midnight Season 2 Matrix Catalyst preserves the original item&apos;s secondary stats,
+                tertiary stats, gems, and enchants.
+              </p>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Slot</th>
+                      <th>Source Item</th>
+                      <th>Resulting Tier Piece</th>
+                      <th>Track</th>
+                      <th>ilvl</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {catalystSteps.map((cs, idx) => (
+                      <tr key={`${cs.instanceId}-${idx}`}>
+                        <td>{cs.slotName}</td>
+                        <td>{cs.fromItemName}</td>
+                        <td>
+                          <strong>{cs.toItemName}</strong>
+                        </td>
+                        <td>{cs.trackName || '—'}</td>
+                        <td>{cs.itemLevel}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
 
           {budgetSteps.length > 0 && (
@@ -216,6 +296,82 @@ export function SimResults({
                 ))}
               </ul>
             </>
+          )}
+
+          {topCandidates.length > 1 && (
+            <div style={{ marginTop: 14 }}>
+              <h3>Top Simulated Loadouts ({topCandidates.length})</h3>
+              <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
+                Runner-up combinations within your target error (~0.2%) are statistically tied and may
+                be cheaper in gold, crests, or Catalyst charges.
+              </p>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Rank</th>
+                      <th>{metricLabel}</th>
+                      <th>vs Baseline</th>
+                      <th>vs #1</th>
+                      <th>Cost</th>
+                      <th>Changes vs Equipped</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topCandidates.map((cand, idx) => {
+                      const diffVsWinner = cand.meanDps - result.winning.meanDps;
+                      const diffVsWinnerPct =
+                        result.winning.meanDps > 0
+                          ? (diffVsWinner / result.winning.meanDps) * 100
+                          : 0;
+                      const candSwaps = cand.swaps ?? [];
+                      return (
+                        <tr key={`${cand.candidateId}-${idx}`}>
+                          <td>
+                            <strong>#{idx + 1}</strong>
+                            {cand.candidateId === 'baseline' && (
+                              <div className="small-muted">Baseline</div>
+                            )}
+                          </td>
+                          <td>{Math.round(cand.meanDps).toLocaleString()}</td>
+                          <td className={cand.dpsDelta >= 0 ? 'delta-pos' : 'delta-neg'}>
+                            {cand.dpsDelta >= 0 ? '+' : ''}
+                            {Math.round(cand.dpsDelta).toLocaleString()} (
+                            {cand.dpsDeltaPct >= 0 ? '+' : ''}
+                            {cand.dpsDeltaPct.toFixed(2)}%)
+                          </td>
+                          <td>
+                            {idx === 0 ? (
+                              <span className="pill ok">Best</span>
+                            ) : (
+                              <span className="small-muted">
+                                {Math.round(diffVsWinner).toLocaleString()} (
+                                {diffVsWinnerPct.toFixed(2)}%)
+                              </span>
+                            )}
+                          </td>
+                          <td>{formatCandidateCost(cand)}</td>
+                          <td>
+                            {candSwaps.length === 0 ? (
+                              <span className="small-muted">Currently equipped gear</span>
+                            ) : (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                {candSwaps.map((sw, sIdx) => (
+                                  <span key={`${sw.slotName}-${sIdx}`}>
+                                    <strong>{sw.slotName}:</strong> {sw.toItemName} ({sw.toItemLevel}){' '}
+                                    <span className="small-muted">[{formatSwapAction(sw)}]</span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
 
           {result.winning.winningSimc && (

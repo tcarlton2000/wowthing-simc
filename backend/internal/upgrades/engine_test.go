@@ -290,3 +290,126 @@ func TestRegression_DualWieldClassRequiresTwo1HWeaponsForGoldOnlyDiscount(t *tes
 	}
 }
 
+func TestCatalystEligibilityAndHeroOnlyZeroCrest(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	if rules.CatalystCurrencyID != 3465 {
+		t.Fatalf("expected Midnight S2 Catalyst currency ID 3465, got %d", rules.CatalystCurrencyID)
+	}
+	// Verify all 13 classes x 5 tier slots are mapped.
+	for classID := 1; classID <= 13; classID++ {
+		for _, slot := range TierSlots {
+			def, ok := TierItemForClassAndSlot(classID, slot)
+			if !ok || def.ItemID <= 0 || !IsTierSetItem(def.ItemID) {
+				t.Fatalf("missing tier item mapping for class=%d slot=%d", classID, slot)
+			}
+		}
+	}
+
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+	champBonuses := []int{12831, 12832, 12833, 12834, 12835, 12836}
+
+	heroHelm := wowthing.GearItem{
+		InstanceID: "eq-1", Source: "equipped", Slot: wowthing.SlotHead,
+		ItemID: 270378, Name: "Hero Non-Tier Helm", ItemLevel: 305,
+		InventoryType: wowthing.InvHead, BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	champChest := wowthing.GearItem{
+		InstanceID: "eq-5", Source: "equipped", Slot: wowthing.SlotChest,
+		ItemID: 270375, Name: "Champion Non-Tier Chest", ItemLevel: 298,
+		InventoryType: wowthing.InvChest, BonusIDs: []int{champBonuses[2]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 973, TrackName: "Champion", CurrentRank: 3, MaxRank: 6,
+			BonusID: champBonuses[2], TrackBonusIDs: champBonuses, CurrentSeason: true,
+		},
+	}
+	craftedLegs := wowthing.GearItem{
+		InstanceID: "eq-7", Source: "equipped", Slot: wowthing.SlotLegs,
+		ItemID: 279001, Name: "Crafted Plate Legs", ItemLevel: 318, CraftedQuality: 5,
+		InventoryType: wowthing.InvLegs,
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 5, MaxRank: 6, CurrentSeason: true,
+		},
+	}
+	alreadyTierShoulders := wowthing.GearItem{
+		InstanceID: "eq-3", Source: "equipped", Slot: wowthing.SlotShoulders,
+		ItemID: 271454, Name: "Raging Pauldrons of the Jade Warlord", ItemLevel: 311,
+		InventoryType: wowthing.InvShoulders,
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 3, MaxRank: 6, CurrentSeason: true,
+		},
+	}
+
+	warrior := wowthing.CharacterProfile{
+		ClassID: 1, Gold: 5000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			CatalystCurrencyID: {CurrencyID: CatalystCurrencyID, Name: CatalystCurrencyName, Quantity: 2},
+			3445:               {CurrencyID: 3445, Name: "Hero Mistcrest", Quantity: 200},
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead:      heroHelm,
+			wowthing.SlotShoulders: alreadyTierShoulders,
+			wowthing.SlotChest:     champChest,
+			wowthing.SlotLegs:      craftedLegs,
+		},
+	}
+	hw := ResolveSlotHighWater(warrior)
+
+	// User scenario: Gold-only (0 crests!) + Catalyst Hero or higher.
+	catHeroOnly := CatalystOptions{Enabled: true, MinTrack: "Hero"}
+
+	helmCands := CandidateUpgradesWithCatalyst(heroHelm, ModeGoldOnly, rules, hw, warrior, catHeroOnly)
+	if len(helmCands) != 2 {
+		t.Fatalf("expected 2 helm candidates (uncatalyzed + catalyzed Hero @ 0 crests), got %d: %+v", len(helmCands), helmCands)
+	}
+	if !helmCands[1].Catalyzed || helmCands[1].EffectiveItemID() != 271456 || helmCands[1].CrestCost != 0 {
+		t.Fatalf("expected catalyzed Warrior tier helm 271456 with 0 crest cost, got %+v", helmCands[1])
+	}
+	has13662 := false
+	for _, b := range helmCands[1].TargetBonusIDs {
+		if b == CatalystConversionBonusID {
+			has13662 = true
+		}
+	}
+	if !has13662 {
+		t.Fatalf("expected bonus_id %d on catalyzed item, got %v", CatalystConversionBonusID, helmCands[1].TargetBonusIDs)
+	}
+
+	// Champion chest must NOT be catalyzed when MinTrack="Hero".
+	chestCands := CandidateUpgradesWithCatalyst(champChest, ModeGoldOnly, rules, hw, warrior, catHeroOnly)
+	if len(chestCands) != 1 || chestCands[0].Catalyzed {
+		t.Fatalf("expected Champion chest NOT to catalyze under Hero-only setting, got %+v", chestCands)
+	}
+
+	// Crafted legs and already-tier shoulders must NEVER be catalyzed.
+	if _, ok := CanCatalyzeItem(craftedLegs, 1, rules, catHeroOnly); ok {
+		t.Fatal("crafted gear must not be Catalyst-eligible")
+	}
+	if _, ok := CanCatalyzeItem(alreadyTierShoulders, 1, rules, catHeroOnly); ok {
+		t.Fatal("existing tier piece must not be Catalyst-eligible")
+	}
+
+	// Slot filter: disabling Head prevents catalyzing Hero helm.
+	catNoHead := CatalystOptions{Enabled: true, MinTrack: "Hero", AllowedSlots: []int{wowthing.SlotChest, wowthing.SlotLegs}}
+	if _, ok := CanCatalyzeItem(heroHelm, 1, rules, catNoHead); ok {
+		t.Fatal("expected Head to be excluded by AllowedSlots")
+	}
+
+	// Budget check enforces maxCatalystCharges.
+	loadout := map[int]UpgradedItem{
+		wowthing.SlotHead: helmCands[1],
+	}
+	okBudget := CheckLoadoutBudgetWithCatalyst(loadout, ModeGoldOnly, rules, warrior.Gold, warrior.Currencies, 1)
+	if !okBudget.Affordable || okBudget.CatalystChargesSpent != 1 || len(okBudget.CatalystSteps) != 1 {
+		t.Fatalf("expected affordable budget with 1 catalyst step, got %+v", okBudget)
+	}
+	overBudget := CheckLoadoutBudgetWithCatalyst(loadout, ModeGoldOnly, rules, warrior.Gold, warrior.Currencies, 0)
+	if overBudget.Affordable {
+		t.Fatalf("expected budget with 0 allowed charges to reject catalyzed loadout")
+	}
+}
+
+

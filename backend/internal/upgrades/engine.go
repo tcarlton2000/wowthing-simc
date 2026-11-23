@@ -17,17 +17,37 @@ const (
 	ModeAllCurrency Mode = "all-currency"
 )
 
-// UpgradedItem represents a concrete item instance at a specific target upgrade rank.
+// UpgradedItem represents a concrete item instance at a specific target upgrade rank,
+// optionally converted into a Midnight Season 2 class tier piece via the Matrix Catalyst.
 type UpgradedItem struct {
-	BaseItem       wowthing.GearItem `json:"baseItem"`
-	TargetRank     int               `json:"targetRank"`
-	TargetItemLvl  int               `json:"targetItemLevel"`
-	TargetBonusIDs []int             `json:"targetBonusIds"`
-	CrestCurrency  int               `json:"crestCurrencyId,omitempty"`
-	CrestName      string            `json:"crestName,omitempty"`
-	CrestCost      int               `json:"crestCost"`
-	GoldCost       int64             `json:"goldCost"`
-	WarbandDisc    bool              `json:"warbandDiscountApplied,omitempty"`
+	BaseItem          wowthing.GearItem `json:"baseItem"`
+	TargetRank        int               `json:"targetRank"`
+	TargetItemLvl     int               `json:"targetItemLevel"`
+	TargetBonusIDs    []int             `json:"targetBonusIds"`
+	CrestCurrency     int               `json:"crestCurrencyId,omitempty"`
+	CrestName         string            `json:"crestName,omitempty"`
+	CrestCost         int               `json:"crestCost"`
+	GoldCost          int64             `json:"goldCost"`
+	WarbandDisc       bool              `json:"warbandDiscountApplied,omitempty"`
+	Catalyzed         bool              `json:"catalyzed,omitempty"`
+	CatalyzedItemID   int               `json:"catalyzedItemId,omitempty"`
+	CatalyzedItemName string            `json:"catalyzedItemName,omitempty"`
+}
+
+// EffectiveItemID returns the tier item ID when catalyzed, or the original BaseItem.ItemID otherwise.
+func (u UpgradedItem) EffectiveItemID() int {
+	if u.Catalyzed && u.CatalyzedItemID > 0 {
+		return u.CatalyzedItemID
+	}
+	return u.BaseItem.ItemID
+}
+
+// EffectiveItemName returns the tier item name when catalyzed, or the original BaseItem.Name otherwise.
+func (u UpgradedItem) EffectiveItemName() string {
+	if u.Catalyzed && u.CatalyzedItemName != "" {
+		return u.CatalyzedItemName
+	}
+	return u.BaseItem.Name
 }
 
 // CrestConversion records a lower-to-higher crest exchange step.
@@ -57,13 +77,15 @@ type UpgradeStep struct {
 	GoldCost      int64  `json:"goldCost"`
 }
 
-// BudgetSummary summarizes total currency & gold spend and conversions for a loadout.
+// BudgetSummary summarizes total currency, gold, & Catalyst spend and conversions for a loadout.
 type BudgetSummary struct {
-	Affordable     bool              `json:"affordable"`
-	TotalGoldCost  int64             `json:"totalGoldCost"`
-	CrestsSpent    map[int]int       `json:"crestsSpent"` // currencyId -> spent directly + via conversion
-	Conversions    []CrestConversion `json:"conversions,omitempty"`
-	Steps          []UpgradeStep     `json:"steps,omitempty"`
+	Affordable           bool              `json:"affordable"`
+	TotalGoldCost        int64             `json:"totalGoldCost"`
+	CrestsSpent          map[int]int       `json:"crestsSpent"` // currencyId -> spent directly + via conversion
+	Conversions          []CrestConversion `json:"conversions,omitempty"`
+	Steps                []UpgradeStep     `json:"steps,omitempty"`
+	CatalystChargesSpent int               `json:"catalystChargesSpent"`
+	CatalystSteps        []CatalystStep    `json:"catalystSteps,omitempty"`
 }
 
 // MaxValidSeasonItemLevel is the upper sanity bound for Midnight Season 2 item levels
@@ -220,6 +242,20 @@ func CandidateUpgrades(
 	slotHighWater map[int]int,
 	char wowthing.CharacterProfile,
 ) []UpgradedItem {
+	return CandidateUpgradesWithCatalyst(item, mode, rules, slotHighWater, char, CatalystOptions{})
+}
+
+// CandidateUpgradesWithCatalyst generates the valid UpgradedItem states for a single GearItem
+// under the chosen Mode and optional Matrix Catalyst settings. When Catalyst is enabled and the item
+// is eligible, each upgrade rank is emitted both un-catalyzed (0 charges) and catalyzed (1 charge).
+func CandidateUpgradesWithCatalyst(
+	item wowthing.GearItem,
+	mode Mode,
+	rules SeasonRules,
+	slotHighWater map[int]int,
+	char wowthing.CharacterProfile,
+	catalyst CatalystOptions,
+) []UpgradedItem {
 	base := UpgradedItem{
 		BaseItem:       item,
 		TargetRank:     0,
@@ -230,75 +266,84 @@ func CandidateUpgrades(
 		base.TargetRank = item.Upgrade.CurrentRank
 	}
 
-	if mode == ModeExisting || item.Upgrade == nil || !item.Upgrade.CurrentSeason {
-		return []UpgradedItem{base}
-	}
-
-	track, ok := rules.TrackByID(item.Upgrade.TrackID)
-	if !ok || item.Upgrade.CurrentRank <= 0 || item.Upgrade.CurrentRank >= item.Upgrade.MaxRank {
-		return []UpgradedItem{base}
-	}
-	// Safety check: refuse to upgrade prior-season items whose ilvl falls below the active season's track ladder
-	// (e.g., Midnight S1 Hero 259 items must never be mapped onto Midnight S2 Hero 305..321).
-	if len(track.ItemLevels) > 0 && item.ItemLevel > 0 && item.ItemLevel < track.ItemLevels[0]-5 {
-		return []UpgradedItem{base}
-	}
-
-	rSlot, hasSlot := wowthing.RedundancySlotForInventoryType(item.InventoryType)
-	slotHW := 0
-	if hasSlot {
-		slotHW = slotHighWater[rSlot]
-	}
-
-	warbandDisc := HasWarbandDiscount(char, track, slotHighWater)
-	maxRank := item.Upgrade.MaxRank
-	if len(track.ItemLevels) > 0 && maxRank > len(track.ItemLevels) {
-		maxRank = len(track.ItemLevels)
-	}
-
 	results := []UpgradedItem{base}
 
-	cumCrests := 0
-	var cumGold int64
+	if mode != ModeExisting && item.Upgrade != nil && item.Upgrade.CurrentSeason {
+		if track, ok := rules.TrackByID(item.Upgrade.TrackID); ok && item.Upgrade.CurrentRank > 0 && item.Upgrade.CurrentRank < item.Upgrade.MaxRank {
+			// Safety check: refuse to upgrade prior-season items whose ilvl falls below the active season's track ladder
+			// (e.g., Midnight S1 Hero 259 items must never be mapped onto Midnight S2 Hero 305..321).
+			if len(track.ItemLevels) == 0 || item.ItemLevel <= 0 || item.ItemLevel >= track.ItemLevels[0]-5 {
+				rSlot, hasSlot := wowthing.RedundancySlotForInventoryType(item.InventoryType)
+				slotHW := 0
+				if hasSlot {
+					slotHW = slotHighWater[rSlot]
+				}
 
-	for rank := item.Upgrade.CurrentRank + 1; rank <= maxRank; rank++ {
-		targetIlvl := rankItemLevel(track, item.ItemLevel, item.Upgrade.CurrentRank, rank)
+				warbandDisc := HasWarbandDiscount(char, track, slotHighWater)
+				maxRank := item.Upgrade.MaxRank
+				if len(track.ItemLevels) > 0 && maxRank > len(track.ItemLevels) {
+					maxRank = len(track.ItemLevels)
+				}
 
-		stepCrest := 0
-		if targetIlvl > slotHW {
-			stepCrest = track.CrestsPerRank
-			if warbandDisc && rules.WarbandDiscountPct > 0 {
-				stepCrest = int(math.Floor(float64(stepCrest) * float64(100-rules.WarbandDiscountPct) / 100.0))
+				cumCrests := 0
+				var cumGold int64
+
+				for rank := item.Upgrade.CurrentRank + 1; rank <= maxRank; rank++ {
+					targetIlvl := rankItemLevel(track, item.ItemLevel, item.Upgrade.CurrentRank, rank)
+
+					stepCrest := 0
+					if targetIlvl > slotHW {
+						stepCrest = track.CrestsPerRank
+						if warbandDisc && rules.WarbandDiscountPct > 0 {
+							stepCrest = int(math.Floor(float64(stepCrest) * float64(100-rules.WarbandDiscountPct) / 100.0))
+						}
+					}
+					stepGold := track.GoldPerRank
+
+					// In gold-only mode, stop as soon as any step requires crests.
+					if mode == ModeGoldOnly && stepCrest > 0 {
+						break
+					}
+
+					cumCrests += stepCrest
+					cumGold += stepGold
+
+					// Quick individual gold cap check.
+					if char.Gold < cumGold {
+						break
+					}
+
+					newBonusIDs := replaceUpgradeBonusID(item.BonusIDs, item.Upgrade, rank)
+					results = append(results, UpgradedItem{
+						BaseItem:       item,
+						TargetRank:     rank,
+						TargetItemLvl:  targetIlvl,
+						TargetBonusIDs: newBonusIDs,
+						CrestCurrency:  track.CrestCurrencyID,
+						CrestName:      track.CrestName,
+						CrestCost:      cumCrests,
+						GoldCost:       cumGold,
+						WarbandDisc:    warbandDisc && cumCrests > 0,
+					})
+				}
 			}
 		}
-		stepGold := track.GoldPerRank
+	}
 
-		// In gold-only mode, stop as soon as any step requires crests.
-		if mode == ModeGoldOnly && stepCrest > 0 {
-			break
+	// Append Matrix Catalyst tier-set conversions for eligible items when charges are available.
+	if EffectiveCatalystCharges(char, rules, catalyst) > 0 {
+		if tierDef, ok := CanCatalyzeItem(item, char.ClassID, rules, catalyst); ok {
+			baseCount := len(results)
+			for i := 0; i < baseCount; i++ {
+				u := results[i]
+				uCat := u
+				uCat.Catalyzed = true
+				uCat.CatalyzedItemID = tierDef.ItemID
+				uCat.CatalyzedItemName = tierDef.Name
+				uCat.TargetBonusIDs = appendUniqueInt(u.TargetBonusIDs, CatalystConversionBonusID)
+				results = append(results, uCat)
+			}
 		}
-
-		cumCrests += stepCrest
-		cumGold += stepGold
-
-		// Quick individual gold cap check (character gold + warbank gold if available).
-		availGold := char.Gold
-		if availGold < cumGold {
-			break
-		}
-
-		newBonusIDs := replaceUpgradeBonusID(item.BonusIDs, item.Upgrade, rank)
-		results = append(results, UpgradedItem{
-			BaseItem:       item,
-			TargetRank:     rank,
-			TargetItemLvl:  targetIlvl,
-			TargetBonusIDs: newBonusIDs,
-			CrestCurrency:  track.CrestCurrencyID,
-			CrestName:      track.CrestName,
-			CrestCost:      cumCrests,
-			GoldCost:       cumGold,
-			WarbandDisc:    warbandDisc && cumCrests > 0,
-		})
 	}
 
 	return results
@@ -313,14 +358,27 @@ func CheckLoadoutBudget(
 	availGold int64,
 	currencies map[int]wowthing.CurrencyBalance,
 ) BudgetSummary {
+	return CheckLoadoutBudgetWithCatalyst(loadout, mode, rules, availGold, currencies, 0)
+}
+
+// CheckLoadoutBudgetWithCatalyst verifies gold, shared crest, and Matrix Catalyst charge budgets simultaneously.
+func CheckLoadoutBudgetWithCatalyst(
+	loadout map[int]UpgradedItem,
+	mode Mode,
+	rules SeasonRules,
+	availGold int64,
+	currencies map[int]wowthing.CurrencyBalance,
+	maxCatalystCharges int,
+) BudgetSummary {
 	summary := BudgetSummary{
 		Affordable:  true,
 		CrestsSpent: make(map[int]int),
 	}
 
-	// Required crests by currency ID and total gold.
+	// Required crests by currency ID, total gold, and Catalyst charges.
 	requiredByCurrency := make(map[int]int)
 	var totalGold int64
+	catalystUsed := 0
 
 	slots := make([]int, 0, len(loadout))
 	for s := range loadout {
@@ -330,6 +388,23 @@ func CheckLoadoutBudget(
 
 	for _, slot := range slots {
 		u := loadout[slot]
+		if u.Catalyzed {
+			catalystUsed++
+			trackName := ""
+			if u.BaseItem.Upgrade != nil {
+				trackName = u.BaseItem.Upgrade.TrackName
+			}
+			summary.CatalystSteps = append(summary.CatalystSteps, CatalystStep{
+				InstanceID:   u.BaseItem.InstanceID,
+				SlotName:     wowthing.SlotName(slot),
+				FromItemID:   u.BaseItem.ItemID,
+				FromItemName: u.BaseItem.Name,
+				ToItemID:     u.EffectiveItemID(),
+				ToItemName:   u.EffectiveItemName(),
+				TrackName:    trackName,
+				ItemLevel:    u.TargetItemLvl,
+			})
+		}
 		if u.BaseItem.Upgrade == nil || u.TargetRank <= u.BaseItem.Upgrade.CurrentRank {
 			continue
 		}
@@ -339,8 +414,8 @@ func CheckLoadoutBudget(
 		}
 		summary.Steps = append(summary.Steps, UpgradeStep{
 			InstanceID:    u.BaseItem.InstanceID,
-			ItemID:        u.BaseItem.ItemID,
-			ItemName:      u.BaseItem.Name,
+			ItemID:        u.EffectiveItemID(),
+			ItemName:      u.EffectiveItemName(),
 			SlotName:      wowthing.SlotName(slot),
 			TrackName:     u.BaseItem.Upgrade.TrackName,
 			FromRank:      u.BaseItem.Upgrade.CurrentRank,
@@ -352,6 +427,12 @@ func CheckLoadoutBudget(
 			CrestCost:     u.CrestCost,
 			GoldCost:      u.GoldCost,
 		})
+	}
+
+	summary.CatalystChargesSpent = catalystUsed
+	if catalystUsed > maxCatalystCharges {
+		summary.Affordable = false
+		return summary
 	}
 
 	summary.TotalGoldCost = totalGold

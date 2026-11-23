@@ -33,16 +33,18 @@ type ProgressCallback func(stage string, pct int, totalCombos int)
 
 // GearSwap highlights a slot where the winning loadout differs from currently equipped gear.
 type GearSwap struct {
-	SlotName         string `json:"slotName"`
-	FromItemID       int    `json:"fromItemId,omitempty"`
-	FromItemName     string `json:"fromItemName,omitempty"`
-	FromItemLevel    int    `json:"fromItemLevel,omitempty"`
-	ToItemID         int    `json:"toItemId"`
-	ToItemName       string `json:"toItemName"`
-	ToItemLevel      int    `json:"toItemLevel"`
-	UpgradedFromIlvl int    `json:"upgradedFromIlvl,omitempty"`
-	IsItemSwap       bool   `json:"isItemSwap"`
-	IsUpgraded       bool   `json:"isUpgraded"`
+	SlotName          string `json:"slotName"`
+	FromItemID        int    `json:"fromItemId,omitempty"`
+	FromItemName      string `json:"fromItemName,omitempty"`
+	FromItemLevel     int    `json:"fromItemLevel,omitempty"`
+	ToItemID          int    `json:"toItemId"`
+	ToItemName        string `json:"toItemName"`
+	ToItemLevel       int    `json:"toItemLevel"`
+	UpgradedFromIlvl  int    `json:"upgradedFromIlvl,omitempty"`
+	IsItemSwap        bool   `json:"isItemSwap"`
+	IsUpgraded        bool   `json:"isUpgraded"`
+	IsCatalyzed       bool   `json:"isCatalyzed,omitempty"`
+	CatalyzedFromName string `json:"catalyzedFromName,omitempty"`
 }
 
 // RankedLoadout represents one simulated candidate's result.
@@ -138,7 +140,7 @@ func (r *Runner) RunOptimization(
 		stage0Char := Stage0ReferenceCharacter(char, rules, opts)
 		screenCands, candToVariant := BuildSingleSlotScreenCandidates(stage0Char, rules, opts)
 		if len(screenCands) > 0 {
-			screenIter := capIter(stageIterations(s.FightStyle, 150, 200), s.Iterations)
+			screenIter := capIter(stageIterations(s.FightStyle, 200, 300), s.Iterations)
 			screenRes, err := r.runSimcChunked(ctx, stage0Char, s, screenCands, 0, screenIter, 48, func(done, total int) {
 				pct := 5 + int(float64(done)/float64(total)*15.0)
 				notify(fmt.Sprintf("stage 0 per-slot screening (%d/%d item/upgrade variants)", done, total), pct, estSpace)
@@ -199,9 +201,9 @@ func (r *Runner) RunOptimization(
 	// Progressive 3-stage funnel (Raidbots Smart Sim style):
 	// Use higher screening iterations on high-variance fight styles (DungeonSlice / HecticAddCleave)
 	// so tight 0.2-0.3% upgrades (like neck/ring secondary stat swaps) aren't dropped by Monte Carlo noise.
-	// Stage 1: > 32 combos -> fast screen (chunked <= 64/batch for low RAM & live progress) -> top 32
-	if len(stageCandidates) > 32 {
-		iter1 := capIter(stageIterations(s.FightStyle, 150, 200), s.Iterations)
+	// Stage 1: > 36 combos -> fast screen (chunked <= 64/batch; vary_combat_length=0 cuts variance ~3x) -> top 36
+	if len(stageCandidates) > 36 {
+		iter1 := capIter(stageIterations(s.FightStyle, 200, 300), s.Iterations)
 		res1, err := r.runSimcChunked(ctx, char, s, stageCandidates, 0, iter1, 64, func(done, total int) {
 			pct := 30 + int(float64(done)/float64(total)*30.0)
 			notify(fmt.Sprintf("stage 1 fast screening (%d/%d combinations @ %d iter)", done, total, iter1), pct, totalCombos)
@@ -211,7 +213,7 @@ func (r *Runner) RunOptimization(
 		}
 		warnings = append(warnings, res1.Warnings...)
 		stageCandidates = filterHealthyCandidates(stageCandidates, res1.ProfilesetDPS)
-		stageCandidates = selectTopCandidates(stageCandidates, res1.ProfilesetDPS, 32)
+		stageCandidates = selectTopCandidates(stageCandidates, res1.ProfilesetDPS, 36)
 	}
 
 	// Stage 2: > 12 combos -> medium refinement screen -> top 12
@@ -278,7 +280,7 @@ func (r *Runner) RunOptimization(
 		}
 		swaps := computeSwaps(char.EquippedItems, cand.Slots)
 		// Avoid duplicating a zero-swap baseline entry in ranked.
-		if len(swaps) == 0 && cand.Budget.TotalGoldCost == 0 {
+		if len(swaps) == 0 && cand.Budget.TotalGoldCost == 0 && cand.Budget.CatalystChargesSpent == 0 {
 			continue
 		}
 		ranked = append(ranked, RankedLoadout{
@@ -295,7 +297,10 @@ func (r *Runner) RunOptimization(
 		if ranked[i].MeanDPS != ranked[j].MeanDPS {
 			return ranked[i].MeanDPS > ranked[j].MeanDPS
 		}
-		// Tie-break equal DPS in favor of lower gold cost and fewer swaps (prefers baseline).
+		// Tie-break equal DPS in favor of fewer Catalyst charges, lower gold cost, and fewer swaps.
+		if ranked[i].Budget.CatalystChargesSpent != ranked[j].Budget.CatalystChargesSpent {
+			return ranked[i].Budget.CatalystChargesSpent < ranked[j].Budget.CatalystChargesSpent
+		}
 		if ranked[i].Budget.TotalGoldCost != ranked[j].Budget.TotalGoldCost {
 			return ranked[i].Budget.TotalGoldCost < ranked[j].Budget.TotalGoldCost
 		}
@@ -789,16 +794,21 @@ func computeSwaps(equipped map[int]wowthing.GearItem, winning map[int]upgrades.U
 		}
 		isItemSwap := !hasEq || eq.InstanceID != win.BaseItem.InstanceID
 		isUpgraded := win.TargetItemLvl > win.BaseItem.ItemLevel
-		if !isItemSwap && !isUpgraded {
+		isCatalyzed := win.Catalyzed
+		if !isItemSwap && !isUpgraded && !isCatalyzed {
 			continue
 		}
 		sw := GearSwap{
 			SlotName:    wowthing.SlotName(slot),
-			ToItemID:    win.BaseItem.ItemID,
-			ToItemName:  win.BaseItem.Name,
+			ToItemID:    win.EffectiveItemID(),
+			ToItemName:  win.EffectiveItemName(),
 			ToItemLevel: win.TargetItemLvl,
 			IsItemSwap:  isItemSwap,
 			IsUpgraded:  isUpgraded,
+			IsCatalyzed: isCatalyzed,
+		}
+		if isCatalyzed {
+			sw.CatalyzedFromName = win.BaseItem.Name
 		}
 		if isUpgraded {
 			sw.UpgradedFromIlvl = win.BaseItem.ItemLevel

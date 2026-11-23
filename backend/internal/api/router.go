@@ -250,10 +250,11 @@ func (s *Server) handlePrepareCharacter(w http.ResponseWriter, r *http.Request) 
 	rawSimc := simc.GenerateRawRaidbotsSimc(char)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"character":        char,
-		"rawSimc":          rawSimc,
-		"slotHighWater":    slotHW,
-		"warbandDiscounts": warbandDiscounts,
+		"character":                char,
+		"rawSimc":                  rawSimc,
+		"slotHighWater":            slotHW,
+		"warbandDiscounts":         warbandDiscounts,
+		"availableCatalystCharges": upgrades.AvailableCatalystCharges(char, s.rules),
 	})
 }
 
@@ -262,6 +263,7 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 		Character           wowthing.CharacterProfile `json:"character"`
 		Mode                upgrades.Mode             `json:"mode"`
 		Settings            simc.SimSettings          `json:"settings"`
+		Catalyst            upgrades.CatalystOptions  `json:"catalyst"`
 		ExcludedInstanceIDs []string                  `json:"excludedInstanceIds"`
 		PinnedBySlot        map[int]string            `json:"pinnedBySlot"`
 		MaxCombinations     int                       `json:"maxCombinations"`
@@ -335,11 +337,14 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 	s.activeJobs[jobID] = cancel
 	s.mu.Unlock()
 
+	catalystOpts := req.Catalyst.Sanitize()
+
 	go s.executeSimJob(jobCtx, jobID, req.Character, settings, simc.OptimizeOptions{
 		Mode:                req.Mode,
 		MaxCombinations:     maxCombos,
 		ExcludedInstanceIDs: excluded,
 		PinnedBySlot:        req.PinnedBySlot,
+		Catalyst:            catalystOpts,
 	})
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})

@@ -1,16 +1,34 @@
-import type { SimSettings, UpgradeMode } from '../types/api';
+import type { CatalystMinTrack, CatalystOptions, SimSettings, UpgradeMode } from '../types/api';
 
 interface SimConfiguratorProps {
   characterRole?: string;
   mode: UpgradeMode;
   settings: SimSettings;
+  catalyst?: CatalystOptions;
+  availableCatalystCharges?: number;
   simcAvailable: boolean;
   qeAvailable?: boolean;
   running: boolean;
   onModeChange: (mode: UpgradeMode) => void;
   onSettingsChange: (next: SimSettings) => void;
+  onCatalystChange?: (next: CatalystOptions) => void;
   onRunSim: () => void;
 }
+
+const DEFAULT_CATALYST: CatalystOptions = {
+  enabled: false,
+  minTrack: 'Hero',
+  maxCharges: 0,
+  allowedSlots: [1, 3, 5, 10, 7],
+};
+
+const CATALYST_SLOTS: Array<{ slot: number; label: string }> = [
+  { slot: 1, label: 'Head' },
+  { slot: 3, label: 'Shoulders' },
+  { slot: 5, label: 'Chest' },
+  { slot: 10, label: 'Hands' },
+  { slot: 7, label: 'Legs' },
+];
 
 const FIGHT_STYLES = [
   { value: 'Patchwerk', label: 'Patchwerk (Single-Target / Pure DPS)' },
@@ -25,16 +43,33 @@ export function SimConfigurator({
   characterRole,
   mode,
   settings,
+  catalyst = DEFAULT_CATALYST,
+  availableCatalystCharges = 0,
   simcAvailable,
   qeAvailable = false,
   running,
   onModeChange,
   onSettingsChange,
+  onCatalystChange,
   onRunSim,
 }: SimConfiguratorProps) {
   const update = <K extends keyof SimSettings>(key: K, value: SimSettings[K]) => {
     onSettingsChange({ ...settings, [key]: value });
   };
+  const updateCatalyst = (patch: Partial<CatalystOptions>) => {
+    if (!onCatalystChange) return;
+    onCatalystChange({ ...catalyst, ...patch });
+  };
+  const toggleCatalystSlot = (slot: number) => {
+    if (!onCatalystChange) return;
+    const current = catalyst.allowedSlots.length > 0 ? catalyst.allowedSlots : [1, 3, 5, 10, 7];
+    const exists = current.includes(slot);
+    const next = exists ? current.filter((s) => s !== slot) : [...current, slot];
+    if (next.length === 0) return; // Keep at least one slot selected.
+    onCatalystChange({ ...catalyst, allowedSlots: next });
+  };
+  const effectiveMaxCharges =
+    catalyst.maxCharges > 0 ? catalyst.maxCharges : availableCatalystCharges;
   const isHealer = characterRole === 'heal';
   const activeEngine = isHealer && settings.engine === 'qe-live' ? 'qe-live' : 'simc';
   const isQE = activeEngine === 'qe-live';
@@ -96,6 +131,105 @@ export function SimConfigurator({
           <span>Shared multi-slot crest + gold budget with crest up-conversion &amp; 50% Warband discounts.</span>
         </label>
       </div>
+
+      {onCatalystChange && (
+        <div style={{ marginTop: 14 }}>
+          <h3>Matrix Catalyst (Tier Set Conversion)</h3>
+          <label className="checkbox-label" style={{ marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={catalyst.enabled}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                updateCatalyst({
+                  enabled,
+                  maxCharges:
+                    enabled && catalyst.maxCharges <= 0
+                      ? Math.max(1, availableCatalystCharges)
+                      : catalyst.maxCharges,
+                });
+              }}
+            />
+            <span>
+              Use Matrix Catalyst charges to create tier set pieces{' '}
+              <span className="small-muted">
+                (Available: <strong>{availableCatalystCharges}</strong> Venomblight Manaflux)
+              </span>
+            </span>
+          </label>
+          <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
+            Works independently of Upgrade Mode — e.g. pick <strong>Existing Item Level</strong> or{' '}
+            <strong>Upgrade with Gold Only</strong> to spend 0 crests while catalyzing eligible gear
+            (Midnight S2 preserves original secondary stats &amp; sockets).
+          </p>
+
+          {catalyst.enabled && (
+            <div style={{ marginBottom: 10 }}>
+              <div className="grid-3">
+                <div className="field">
+                  <label htmlFor="catalyst-min-track">Minimum Track</label>
+                  <select
+                    id="catalyst-min-track"
+                    value={catalyst.minTrack}
+                    onChange={(e) =>
+                      updateCatalyst({ minTrack: e.target.value as CatalystMinTrack })
+                    }
+                  >
+                    <option value="Hero">Hero or higher (Recommended)</option>
+                    <option value="Myth">Myth only</option>
+                    <option value="Champion">Champion or higher</option>
+                    <option value="Veteran">Veteran or higher</option>
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="catalyst-max-charges">Max Charges to Spend</label>
+                  <input
+                    id="catalyst-max-charges"
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={effectiveMaxCharges || 1}
+                    onChange={(e) =>
+                      updateCatalyst({
+                        maxCharges: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
+                      })
+                    }
+                  />
+                  {effectiveMaxCharges > availableCatalystCharges && (
+                    <span className="small-muted">
+                      What-if mode: exceeds your current {availableCatalystCharges} charge
+                      {availableCatalystCharges === 1 ? '' : 's'}.
+                    </span>
+                  )}
+                </div>
+
+                <div className="field">
+                  <label>Eligible Tier Slots</label>
+                  <div className="checkbox-grid" style={{ marginTop: 4 }}>
+                    {CATALYST_SLOTS.map(({ slot, label }) => {
+                      const activeSlots =
+                        catalyst.allowedSlots.length > 0
+                          ? catalyst.allowedSlots
+                          : [1, 3, 5, 10, 7];
+                      return (
+                        <label key={slot} className="checkbox-label">
+                          <input
+                            type="checkbox"
+                            checked={activeSlots.includes(slot)}
+                            onChange={() => toggleCatalystSlot(slot)}
+                          />
+                          {label}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {isHealer && (
         <>
