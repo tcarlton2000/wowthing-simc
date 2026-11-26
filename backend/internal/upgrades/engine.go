@@ -147,14 +147,14 @@ func ResolveSlotHighWater(char wowthing.CharacterProfile) map[int]int {
 		}
 	}
 
-	// Collect owned item levels per redundancy slot for inference fallback.
-	ownedBySlot := make(map[int][]int)
+	// Collect owned items per redundancy slot for inference fallback.
+	ownedBySlot := make(map[int][]wowthing.GearItem)
 	addItem := func(it wowthing.GearItem) {
 		if it.ItemLevel <= 0 || it.ItemLevel > MaxValidSeasonItemLevel {
 			return
 		}
 		if rSlot, ok := wowthing.RedundancySlotForInventoryType(it.InventoryType); ok {
-			ownedBySlot[rSlot] = append(ownedBySlot[rSlot], it.ItemLevel)
+			ownedBySlot[rSlot] = append(ownedBySlot[rSlot], it)
 		}
 	}
 	for _, it := range char.EquippedItems {
@@ -164,13 +164,17 @@ func ResolveSlotHighWater(char wowthing.CharacterProfile) map[int]int {
 		addItem(it)
 	}
 
-	for rSlot, ilvls := range ownedBySlot {
+	eqR1 := char.EquippedItems[wowthing.SlotRing1]
+	eqR2 := char.EquippedItems[wowthing.SlotRing2]
+
+	for rSlot, items := range ownedBySlot {
+		ilvls := effectiveSlotItemLevels(rSlot, items, eqR1, eqR2)
 		sort.Sort(sort.Reverse(sort.IntSlice(ilvls)))
 		inferred := 0
 		switch {
 		case rSlot == wowthing.RedundancyFinger || rSlot == wowthing.RedundancyTrinket ||
 			(rSlot == wowthing.RedundancyOnehandWeapon && classCanDualWield1H(char.ClassID)):
-			// Dual-slot discount requires two items at or above the threshold.
+			// Dual-slot discount requires two simultaneously equippable items at or above the threshold.
 			if len(ilvls) >= 2 {
 				inferred = ilvls[1]
 			}
@@ -199,6 +203,54 @@ func ResolveSlotHighWater(char wowthing.CharacterProfile) map[int]int {
 	}
 
 	return hw
+}
+
+// effectiveSlotItemLevels returns the item levels of items that can simultaneously count toward
+// a slot's high-water mark. Multiple copies of the same Unique-Equipped ItemID (e.g. three copies
+// of a non-crafted ring or two copies of the same trinket) can never be equipped simultaneously in
+// WoW, so only the highest-ilvl copy of each Unique-Equipped ItemID counts.
+func effectiveSlotItemLevels(rSlot int, items []wowthing.GearItem, eqR1, eqR2 wowthing.GearItem) []int {
+	isUniqueItem := func(it wowthing.GearItem) bool {
+		if it.ItemID <= 0 {
+			return false
+		}
+		switch rSlot {
+		case wowthing.RedundancyFinger:
+			if it.Unique == 1 {
+				return true
+			}
+			// Crafted rings are not Unique-Equipped in retail WoW; non-crafted rings are.
+			if it.CraftedQuality > 0 || len(it.CraftedStats) > 0 {
+				return false
+			}
+			if eqR1.ItemID == it.ItemID && eqR2.ItemID == it.ItemID && eqR1.InstanceID != "" && eqR1.InstanceID != eqR2.InstanceID {
+				return false
+			}
+			return true
+		case wowthing.RedundancyTrinket:
+			return true
+		case wowthing.RedundancyOnehandWeapon:
+			return it.Unique == 1
+		default:
+			return false
+		}
+	}
+
+	bestByUniqueID := make(map[int]int)
+	ilvls := make([]int, 0, len(items))
+	for _, it := range items {
+		if isUniqueItem(it) {
+			if it.ItemLevel > bestByUniqueID[it.ItemID] {
+				bestByUniqueID[it.ItemID] = it.ItemLevel
+			}
+		} else {
+			ilvls = append(ilvls, it.ItemLevel)
+		}
+	}
+	for _, maxIlvl := range bestByUniqueID {
+		ilvls = append(ilvls, maxIlvl)
+	}
+	return ilvls
 }
 
 // HasWarbandDiscount determines if a track qualifies for the account-wide 50% crest discount

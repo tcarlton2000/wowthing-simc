@@ -412,4 +412,92 @@ func TestCatalystEligibilityAndHeroOnlyZeroCrest(t *testing.T) {
 	}
 }
 
+func TestRegression_UniqueEquippedDuplicateRingsDoNotUnlockDualSlotHighWater(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	vetBonuses := []int{12825, 12826, 12827, 12828, 12829, 12830}
+
+	swiftvine := wowthing.GearItem{
+		InstanceID: "eq-12", Source: "equipped", Slot: wowthing.SlotRing2,
+		ItemID: 256972, Name: "Evertwisting Swiftvine", ItemLevel: 279,
+		InventoryType: wowthing.InvFinger,
+		BonusIDs:      []int{vetBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 972, TrackName: "Veteran", CurrentRank: 1, MaxRank: 6,
+			BonusID: vetBonuses[0], TrackBonusIDs: vetBonuses, CurrentSeason: true,
+		},
+	}
+
+	// Carastrasza owns 3 copies of the SAME Unique-Equipped ring (id=275527) at 305/292/292
+	// plus Evertwisting Swiftvine (279). Because two copies of 275527 can never be equipped
+	// simultaneously, the 2-ring high-water mark is 279 (NOT 292!).
+	evoker := wowthing.CharacterProfile{
+		ClassID: 13, Gold: 5000,
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotRing1: {
+				InstanceID: "eq-11", Source: "equipped", Slot: wowthing.SlotRing1,
+				ItemID: 275527, Name: "Preyhunter's Ring", ItemLevel: 305,
+				InventoryType: wowthing.InvFinger,
+			},
+			wowthing.SlotRing2: swiftvine,
+		},
+		BagItems: []wowthing.GearItem{
+			{
+				InstanceID: "bag-r1", Source: "bag", Slot: 1,
+				ItemID: 275527, Name: "Preyhunter's Ring", ItemLevel: 292,
+				InventoryType: wowthing.InvFinger,
+			},
+			{
+				InstanceID: "bag-r2", Source: "bag", Slot: 2,
+				ItemID: 275527, Name: "Preyhunter's Ring", ItemLevel: 292,
+				InventoryType: wowthing.InvFinger,
+			},
+		},
+	}
+
+	hw := ResolveSlotHighWater(evoker)
+	if hw[wowthing.RedundancyFinger] != 279 {
+		t.Fatalf("expected Finger high-water 279 with 3 duplicate Unique-Equipped rings, got %d", hw[wowthing.RedundancyFinger])
+	}
+	cands := CandidateUpgrades(swiftvine, ModeGoldOnly, rules, hw, evoker)
+	if len(cands) != 1 || cands[0].TargetItemLvl != 279 {
+		t.Fatalf("expected NO gold-only upgrade for Evertwisting Swiftvine, got %+v", cands)
+	}
+
+	// Conversely, two identical CRAFTED rings (CraftedQuality > 0) CAN be worn simultaneously -> unlocks 292!
+	evokerCrafted := evoker
+	evokerCrafted.BagItems = []wowthing.GearItem{
+		{
+			InstanceID: "bag-cr1", Source: "bag", Slot: 1,
+			ItemID: 299001, Name: "Crafted Signet", ItemLevel: 292, CraftedQuality: 5,
+			InventoryType: wowthing.InvFinger,
+		},
+		{
+			InstanceID: "bag-cr2", Source: "bag", Slot: 2,
+			ItemID: 299001, Name: "Crafted Signet", ItemLevel: 292, CraftedQuality: 5,
+			InventoryType: wowthing.InvFinger,
+		},
+	}
+	hwCrafted := ResolveSlotHighWater(evokerCrafted)
+	if hwCrafted[wowthing.RedundancyFinger] != 292 {
+		t.Fatalf("expected Finger high-water 292 with two crafted rings, got %d", hwCrafted[wowthing.RedundancyFinger])
+	}
+
+	// Duplicate trinkets (same ItemID) also cannot unlock the 2-trinket high-water mark.
+	evokerTrinkets := wowthing.CharacterProfile{
+		ClassID: 13, Gold: 5000,
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotTrinket1: {InstanceID: "eq-13", Source: "equipped", Slot: wowthing.SlotTrinket1, ItemID: 274493, ItemLevel: 305, InventoryType: wowthing.InvTrinket},
+			wowthing.SlotTrinket2: {InstanceID: "eq-14", Source: "equipped", Slot: wowthing.SlotTrinket2, ItemID: 251783, ItemLevel: 279, InventoryType: wowthing.InvTrinket},
+		},
+		BagItems: []wowthing.GearItem{
+			{InstanceID: "bag-t1", Source: "bag", Slot: 1, ItemID: 274493, ItemLevel: 305, InventoryType: wowthing.InvTrinket},
+		},
+	}
+	hwTrinkets := ResolveSlotHighWater(evokerTrinkets)
+	if hwTrinkets[wowthing.RedundancyTrinket] != 279 {
+		t.Fatalf("expected Trinket high-water 279 with duplicate trinket ItemID, got %d", hwTrinkets[wowthing.RedundancyTrinket])
+	}
+}
+
+
 
