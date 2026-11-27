@@ -134,6 +134,7 @@ export function ProfileLoader({
             type="button"
             onClick={() => setShowPrivate((v) => !v)}
             aria-expanded={showPrivate}
+            aria-controls="wt-private-cookie-panel"
           >
             {showPrivate
               ? 'Hide Private Cookie'
@@ -161,7 +162,7 @@ export function ProfileLoader({
         </div>
 
         {showPrivate && (
-          <div className="field" style={{ marginTop: 12 }}>
+          <div id="wt-private-cookie-panel" className="field" style={{ marginTop: 12 }}>
             <label htmlFor="wt-cookie">
               wowthing.org Session Cookie (optional — unlocks bag gear, gold &amp; private profiles)
             </label>
@@ -218,6 +219,7 @@ export function ProfileLoader({
                 key={ch.id}
                 type="button"
                 className={`char-card ${selectedCharId === ch.id ? 'selected' : ''}`}
+                aria-pressed={selectedCharId === ch.id}
                 onClick={() => onSelectCharacter(ch)}
               >
                 <div className="char-name">

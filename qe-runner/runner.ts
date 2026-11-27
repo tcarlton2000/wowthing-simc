@@ -64,7 +64,7 @@ const SPEC_ID_TO_QE: Record<number, string> = {
   65: SPEC.HOLYPALADIN,
 };
 
-const DEFAULT_SETTINGS: Record<string, any> = {
+const DEFAULT_SETTINGS: QESettingsMap = {
   groupBuffValuation: { value: 75, options: [], category: "trinkets", type: "entry", gameType: "Retail" },
   dpsFlag: { value: false, options: [true, false], category: "trinkets", type: "selector", gameType: "Retail" },
   delayOnUseTrinkets: { value: true, options: [true, false], category: "trinkets", type: "selector", gameType: "Retail" },
@@ -117,8 +117,12 @@ const SIMC_SLOT_TO_QE: Record<string, string> = {
   off_hand: "Offhand",
 };
 
-function selectCastModel(player: any, contentType: "Raid" | "Dungeon", heroTreeName?: string): any {
-  const models: any[] = player.castModels || [];
+function selectCastModel(
+  player: QEPlayer,
+  contentType: "Raid" | "Dungeon",
+  heroTreeName?: string
+): QECastModel | undefined {
+  const models: QECastModel[] = player.castModels || [];
   const matchingContent = models.filter((m) => m && m.contentType === contentType);
   if (heroTreeName && matchingContent.length > 0) {
     const lowerHero = heroTreeName.toLowerCase();
@@ -135,7 +139,7 @@ function selectCastModel(player: any, contentType: "Raid" | "Dungeon", heroTreeN
   return player.getActiveModel(contentType) || matchingContent[0] || models[0];
 }
 
-function makePlaceholderItem(slot: string, idSuffix: number): any {
+function makePlaceholderItem(slot: string, idSuffix: number): QEItem {
   const item = new Item(999000 + idSuffix, `Empty ${slot}`, slot, false, "", 0, 1, "", "0");
   item.stats = { intellect: 0, haste: 0, crit: 0, mastery: 0, versatility: 0, leech: 0, stamina: 0 };
   item.softScore = 0;
@@ -143,8 +147,8 @@ function makePlaceholderItem(slot: string, idSuffix: number): any {
   return item;
 }
 
-function cloneItem(it: any): any {
-  const cloned = Object.assign(Object.create(Object.getPrototypeOf(it)), it);
+function cloneItem(it: QEItem): QEItem {
+  const cloned: QEItem = Object.assign(Object.create(Object.getPrototypeOf(it)), it);
   if (it.stats && typeof it.stats === "object") {
     cloned.stats = { ...it.stats };
   }
@@ -153,11 +157,11 @@ function cloneItem(it: any): any {
 
 function buildLoadoutParts(
   lines: string[],
-  parseLine: (line: string) => any | null
-): { nonWeapons: any[]; wepCombo: any[] } {
-  const nonWeapons: any[] = [];
-  let mainHand: any | null = null;
-  let offHand: any | null = null;
+  parseLine: (line: string) => QEItem | null
+): { nonWeapons: QEItem[]; wepCombo: QEItem[] } {
+  const nonWeapons: QEItem[] = [];
+  let mainHand: QEItem | null = null;
+  let offHand: QEItem | null = null;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -207,7 +211,7 @@ function buildLoadoutParts(
   }
 
   // Assign unique IDs for any identical placeholder rings/trinkets so createSets accepts them.
-  const wepCombo: any[] = [];
+  const wepCombo: QEItem[] = [];
   if (mainHand && offHand) {
     wepCombo.push(mainHand, offHand);
   } else if (mainHand) {
@@ -221,16 +225,16 @@ function buildLoadoutParts(
 
 function evaluateLoadout(
   lines: string[],
-  parseLine: (line: string) => any | null,
-  player: any,
+  parseLine: (line: string) => QEItem | null,
+  player: QEPlayer,
   contentType: "Raid" | "Dungeon",
   baseHPS: number,
-  castModel: any
+  castModel: QECastModel | undefined
 ): { score: number; rawHps: number } | null {
   const { nonWeapons, wepCombo } = buildLoadoutParts(lines, parseLine);
   const res = runTopGear(
     nonWeapons,
-    [wepCombo] as any,
+    [wepCombo],
     player,
     contentType,
     baseHPS,
@@ -285,14 +289,14 @@ function main() {
     const unknownItemIDs = new Set<string>();
 
     // Memoize parsed SimC lines across all candidates (250 loadouts usually share ~25-40 unique items).
-    const itemCache = new Map<string, any | null>();
-    const parseLine = (line: string): any | null => {
+    const itemCache = new Map<string, QEItem | null>();
+    const parseLine = (line: string): QEItem | null => {
       if (itemCache.has(line)) {
-        return itemCache.get(line);
+        return itemCache.get(line) ?? null;
       }
-      let parsed: any = null;
+      let parsed: QEItem | null = null;
       try {
-        parsed = processItem(line, player, contentType, "Regular", DEFAULT_SETTINGS as any, false, false);
+        parsed = processItem(line, player, contentType, "Regular", DEFAULT_SETTINGS, false, false);
       } catch {
         parsed = null;
       }
@@ -384,10 +388,11 @@ function main() {
     console.log = origLog;
     console.warn = origWarn;
     process.stdout.write(JSON.stringify(resp));
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.log = origLog;
     console.warn = origWarn;
-    process.stderr.write((err && err.stack) ? err.stack : String(err));
+    const msg = err instanceof Error && err.stack ? err.stack : String(err);
+    process.stderr.write(msg);
     process.exit(1);
   }
 }

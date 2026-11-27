@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiClientError } from './api/client';
 import { CharacterOverview } from './components/CharacterOverview';
 import { ProfileLoader } from './components/ProfileLoader';
@@ -58,6 +58,7 @@ export function App() {
 
   const [selectedChar, setSelectedChar] = useState<CharacterProfile | null>(null);
   const [switchingSpec, setSwitchingSpec] = useState(false);
+  const [prepareError, setPrepareError] = useState<string | null>(null);
   const [rawSimc, setRawSimc] = useState('');
   const [warbandDiscounts, setWarbandDiscounts] = useState<Record<string, boolean>>({});
   const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set());
@@ -67,14 +68,25 @@ export function App() {
   const [catalystOptions, setCatalystOptions] = useState<CatalystOptions>(DEFAULT_CATALYST);
   const [availableCatalystCharges, setAvailableCatalystCharges] = useState<number>(0);
 
+  const [submittingSim, setSubmittingSim] = useState(false);
+  const [simError, setSimError] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<SimJob | null>(null);
   const [activeResult, setActiveResult] = useState<OptimizationResult | null>(null);
   const [history, setHistory] = useState<SimJob[]>([]);
+
+  const prepareAbortRef = useRef<AbortController | null>(null);
+  const prepareSeqRef = useRef(0);
+  const historyAbortRef = useRef<AbortController | null>(null);
+  const historySeqRef = useRef(0);
 
   useEffect(() => {
     api.getHealth().then(setHealth).catch(() => setHealth({ status: 'degraded', dbOk: false, simcOk: false }));
     api.getUpgradeRules().then(setRules).catch(() => {});
     api.listSims().then((r) => setHistory(r.jobs)).catch(() => {});
+    return () => {
+      prepareAbortRef.current?.abort();
+      historyAbortRef.current?.abort();
+    };
   }, []);
 
   // Poll active simulation job sequentially while queued or running so overlapping requests
@@ -138,9 +150,16 @@ export function App() {
     };
   }, [activeJobId, activeJobStatus]);
 
+  const isAbortError = (err: unknown): boolean =>
+    err instanceof DOMException && err.name === 'AbortError';
+
   const handleFetchUser = async (username: string, sessionCookie: string) => {
+    prepareAbortRef.current?.abort();
+    prepareSeqRef.current += 1;
     setLoadingUser(true);
     setUserError(null);
+    setPrepareError(null);
+    setSimError(null);
     setSelectedChar(null);
     setRawSimc('');
     try {
@@ -150,6 +169,7 @@ export function App() {
         await handleSelectCharacter(resp.characters[0]);
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       setUserData(null);
       setUserError(err instanceof ApiClientError ? err.message : 'Failed to fetch wowthing.org profile.');
     } finally {
@@ -158,11 +178,18 @@ export function App() {
   };
 
   const handleSelectCharacter = async (char: CharacterProfile) => {
+    prepareAbortRef.current?.abort();
+    const controller = new AbortController();
+    prepareAbortRef.current = controller;
+    const seq = ++prepareSeqRef.current;
+
     setExcludedIds(new Set());
-    setUserError(null);
+    setPrepareError(null);
+    setSimError(null);
     setSwitchingSpec(true);
     try {
-      const prepared = await api.prepareCharacter(char);
+      const prepared = await api.prepareCharacter(char, undefined, controller.signal);
+      if (seq !== prepareSeqRef.current) return;
       setSelectedChar(prepared.character);
       setRawSimc(prepared.rawSimc);
       setWarbandDiscounts(prepared.warbandDiscounts);
@@ -171,27 +198,43 @@ export function App() {
         prepared.character.currencies[String(rules?.catalystCurrencyId ?? 3465)]?.quantity ??
         0;
       setAvailableCatalystCharges(charges);
+      // Reset maxCharges to the newly selected character's live balance so alt switches never leak what-if charges.
       setCatalystOptions((prev) => ({
         ...prev,
-        maxCharges: charges > 0 ? charges : prev.maxCharges,
+        maxCharges: charges,
       }));
       setSimSettings((prev) => ({
         ...prev,
         engine: prepared.character.role === 'heal' ? 'qe-live' : 'simc',
       }));
     } catch (err) {
-      setUserError(err instanceof ApiClientError ? err.message : 'Failed to prepare character SimC.');
+      if (isAbortError(err) || seq !== prepareSeqRef.current) return;
+      const msg = err instanceof ApiClientError ? err.message : 'Failed to prepare character SimC.';
+      if (selectedChar) {
+        setPrepareError(msg);
+      } else {
+        setUserError(msg);
+      }
     } finally {
-      setSwitchingSpec(false);
+      if (seq === prepareSeqRef.current) {
+        setSwitchingSpec(false);
+      }
     }
   };
 
   const handleSelectSpec = async (specId: number) => {
     if (!selectedChar || specId === selectedChar.activeSpecId) return;
-    setUserError(null);
+    prepareAbortRef.current?.abort();
+    const controller = new AbortController();
+    prepareAbortRef.current = controller;
+    const seq = ++prepareSeqRef.current;
+
+    setPrepareError(null);
+    setSimError(null);
     setSwitchingSpec(true);
     try {
-      const prepared = await api.prepareCharacter(selectedChar, specId);
+      const prepared = await api.prepareCharacter(selectedChar, specId, controller.signal);
+      if (seq !== prepareSeqRef.current) return;
       setSelectedChar(prepared.character);
       setRawSimc(prepared.rawSimc);
       setWarbandDiscounts(prepared.warbandDiscounts);
@@ -200,18 +243,17 @@ export function App() {
         prepared.character.currencies[String(rules?.catalystCurrencyId ?? 3465)]?.quantity ??
         0;
       setAvailableCatalystCharges(charges);
-      setCatalystOptions((prev) => ({
-        ...prev,
-        maxCharges: charges > 0 ? charges : prev.maxCharges,
-      }));
       setSimSettings((prev) => ({
         ...prev,
         engine: prepared.character.role === 'heal' ? 'qe-live' : 'simc',
       }));
     } catch (err) {
-      setUserError(err instanceof ApiClientError ? err.message : 'Failed to switch specialization build.');
+      if (isAbortError(err) || seq !== prepareSeqRef.current) return;
+      setPrepareError(err instanceof ApiClientError ? err.message : 'Failed to switch specialization build.');
     } finally {
-      setSwitchingSpec(false);
+      if (seq === prepareSeqRef.current) {
+        setSwitchingSpec(false);
+      }
     }
   };
 
@@ -227,9 +269,12 @@ export function App() {
     });
   };
 
+  const isRunning = activeJob !== null && (activeJob.status === 'queued' || activeJob.status === 'running');
+
   const handleRunSim = async () => {
-    if (!selectedChar) return;
-    setActiveResult(null);
+    if (!selectedChar || submittingSim || isRunning) return;
+    setSubmittingSim(true);
+    setSimError(null);
     try {
       const { job } = await api.createSim({
         character: selectedChar,
@@ -239,9 +284,12 @@ export function App() {
         excludedInstanceIds: Array.from(excludedIds),
       });
       setActiveJob(job);
+      setActiveResult(null);
       api.listSims().then((r) => setHistory(r.jobs)).catch(() => {});
     } catch (err) {
-      setUserError(err instanceof ApiClientError ? err.message : 'Failed to start simulation.');
+      setSimError(err instanceof ApiClientError ? err.message : 'Failed to start simulation.');
+    } finally {
+      setSubmittingSim(false);
     }
   };
 
@@ -257,17 +305,22 @@ export function App() {
   };
 
   const handleSelectHistory = async (id: string) => {
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    const seq = ++historySeqRef.current;
+
     try {
-      const detail = await api.getSim(id);
+      const detail = await api.getSim(id, controller.signal);
+      if (seq !== historySeqRef.current) return;
       setActiveJob(detail.job);
       setActiveResult(detail.result ?? null);
       setHistory((prev) => prev.map((h) => (h.id === detail.job.id ? detail.job : h)));
-    } catch {
+    } catch (err) {
+      if (isAbortError(err)) return;
       // Ignore missing history record.
     }
   };
-
-  const isRunning = activeJob !== null && (activeJob.status === 'queued' || activeJob.status === 'running');
 
   return (
     <div className="app-shell">
@@ -313,6 +366,12 @@ export function App() {
 
       {selectedChar && (
         <>
+          {prepareError && (
+            <div className="banner error" role="alert">
+              {prepareError}
+            </div>
+          )}
+
           <CharacterOverview
             character={selectedChar}
             rules={rules}
@@ -334,7 +393,8 @@ export function App() {
               availableCatalystCharges={availableCatalystCharges}
               simcAvailable={Boolean(health?.simcOk)}
               qeAvailable={Boolean(health?.qeOk)}
-              running={isRunning}
+              running={isRunning || submittingSim}
+              error={simError}
               onModeChange={setUpgradeMode}
               onSettingsChange={setSimSettings}
               onCatalystChange={setCatalystOptions}

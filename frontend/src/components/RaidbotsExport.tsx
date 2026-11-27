@@ -6,18 +6,27 @@ interface RaidbotsExportProps {
 }
 
 export function RaidbotsExport({ characterName, rawSimc }: RaidbotsExportProps) {
-  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const handleCopy = async () => {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(rawSimc);
-        setCopyStatus('Copied raw .simc to clipboard — ready to paste into raidbots.com Top Gear.');
+        setCopyStatus({
+          kind: 'success',
+          text: 'Copied raw .simc to clipboard — ready to paste into raidbots.com Top Gear.',
+        });
       } else {
-        setCopyStatus('Clipboard API unavailable in this browser context. Select and copy from the box below or click Download .simc.');
+        setCopyStatus({
+          kind: 'error',
+          text: 'Clipboard API unavailable in this browser context. Select and copy from the box below or click Download .simc.',
+        });
       }
     } catch {
-      setCopyStatus('Clipboard write was blocked. Select and copy from the box below or click Download .simc.');
+      setCopyStatus({
+        kind: 'error',
+        text: 'Clipboard write was blocked. Select and copy from the box below or click Download .simc.',
+      });
     }
   };
 
@@ -28,7 +37,7 @@ export function RaidbotsExport({ characterName, rawSimc }: RaidbotsExportProps) 
     a.href = url;
     a.download = `${characterName.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}.simc`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -56,8 +65,11 @@ export function RaidbotsExport({ characterName, rawSimc }: RaidbotsExportProps) 
       </div>
 
       {copyStatus && (
-        <div className="banner success" role="status">
-          {copyStatus}
+        <div
+          className={`banner ${copyStatus.kind === 'error' ? 'error' : 'success'}`}
+          role={copyStatus.kind === 'error' ? 'alert' : 'status'}
+        >
+          {copyStatus.text}
         </div>
       )}
 

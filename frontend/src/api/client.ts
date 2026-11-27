@@ -61,19 +61,21 @@ export const api = {
 
   getUpgradeRules: () => requestJSON<SeasonRules>('/api/upgrade-rules'),
 
-  fetchWowthingUser: (username: string, sessionCookie?: string) =>
+  fetchWowthingUser: (username: string, sessionCookie?: string, signal?: AbortSignal) =>
     requestJSON<UserCharactersResponse>('/api/wowthing/user', {
       method: 'POST',
       body: JSON.stringify({ username, sessionCookie: sessionCookie || '' }),
+      signal,
     }),
 
-  prepareCharacter: (character: CharacterProfile, selectedSpecId?: number) =>
+  prepareCharacter: (character: CharacterProfile, selectedSpecId?: number, signal?: AbortSignal) =>
     requestJSON<PrepareCharacterResponse>('/api/character/prepare', {
       method: 'POST',
       body: JSON.stringify({
         character,
         ...(selectedSpecId ? { selectedSpecId } : {}),
       }),
+      signal,
     }),
 
   createSim: (payload: {
@@ -90,9 +92,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listSims: () => requestJSON<{ jobs: SimJob[] }>('/api/sims'),
+  listSims: (signal?: AbortSignal) => requestJSON<{ jobs: SimJob[] }>('/api/sims', { signal }),
 
-  getSim: (id: string) => requestJSON<SimJobDetailResponse>(`/api/sims/${encodeURIComponent(id)}`),
+  getSim: (id: string, signal?: AbortSignal) =>
+    requestJSON<SimJobDetailResponse>(`/api/sims/${encodeURIComponent(id)}`, { signal }),
 
   cancelSim: (id: string) =>
     requestJSON<{ id: string; cancelled: boolean }>(`/api/sims/${encodeURIComponent(id)}/cancel`, {

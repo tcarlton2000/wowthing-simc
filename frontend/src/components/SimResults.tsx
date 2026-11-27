@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { GearSwap, OptimizationResult, RankedLoadout, SimJob } from '../types/api';
 
 function formatSwapAction(sw: GearSwap): string {
@@ -45,6 +45,15 @@ export function SimResults({
   onSelectHistory,
 }: SimResultsProps) {
   const [copiedWinner, setCopiedWinner] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const isActive = job && (job.status === 'queued' || job.status === 'running');
   const isHealing = result?.metric === 'hps' || result?.engine === 'qe-live';
@@ -59,9 +68,16 @@ export function SimResults({
   const copyWinningSimc = async () => {
     if (!result?.winning.winningSimc) return;
     try {
+      if (!navigator.clipboard?.writeText) {
+        setCopiedWinner(false);
+        return;
+      }
       await navigator.clipboard.writeText(result.winning.winningSimc);
       setCopiedWinner(true);
-      setTimeout(() => setCopiedWinner(false), 3000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedWinner(false), 3000);
     } catch {
       setCopiedWinner(false);
     }
@@ -95,7 +111,14 @@ export function SimResults({
                 Stage: {job.stage || 'starting'} ({job.progressPct}%)
                 {job.totalCombinations > 0 ? ` · ${job.totalCombinations} combinations` : ''}
               </div>
-              <div className="progress-bar" role="progressbar" aria-valuenow={job.progressPct} aria-valuemin={0} aria-valuemax={100}>
+              <div
+                className="progress-bar"
+                role="progressbar"
+                aria-label="Simulation progress"
+                aria-valuenow={job.progressPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
                 <div className="progress-fill" style={{ width: `${job.progressPct}%` }} />
               </div>
             </div>
@@ -302,8 +325,9 @@ export function SimResults({
             <div style={{ marginTop: 14 }}>
               <h3>Top Simulated Loadouts ({topCandidates.length})</h3>
               <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
-                Runner-up combinations within your target error (~0.2%) are statistically tied and may
-                be cheaper in gold, crests, or Catalyst charges.
+                {isHealing
+                  ? 'Runner-up loadouts close in HPS may be cheaper in gold, crests, or Catalyst charges.'
+                  : 'Runner-up combinations within your target error (~0.2%) are statistically tied and may be cheaper in gold, crests, or Catalyst charges.'}
               </p>
               <div className="table-wrap">
                 <table>
@@ -417,7 +441,11 @@ export function SimResults({
                     <td>{h.status}</td>
                     <td>{h.totalCombinations}</td>
                     <td>
-                      <button type="button" onClick={() => onSelectHistory(h.id)}>
+                      <button
+                        type="button"
+                        aria-label={`View simulation for ${h.characterName} (${h.specName})`}
+                        onClick={() => onSelectHistory(h.id)}
+                      >
                         View
                       </button>
                     </td>

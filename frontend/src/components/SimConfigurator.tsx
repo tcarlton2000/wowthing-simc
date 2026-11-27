@@ -1,4 +1,71 @@
+import { useEffect, useState } from 'react';
 import type { CatalystMinTrack, CatalystOptions, SimSettings, UpgradeMode } from '../types/api';
+
+interface ClampedNumberInputProps {
+  id: string;
+  min: number;
+  max: number;
+  step?: number;
+  disabled?: boolean;
+  value: number;
+  fallback: number;
+  integer?: boolean;
+  onCommit: (next: number) => void;
+}
+
+function ClampedNumberInput({
+  id,
+  min,
+  max,
+  step,
+  disabled,
+  value,
+  fallback,
+  integer = true,
+  onCommit,
+}: ClampedNumberInputProps) {
+  const [draft, setDraft] = useState<string>(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const clamp = (raw: string): number => {
+    const parsed = Number(raw);
+    if (!raw.trim() || !Number.isFinite(parsed)) {
+      return fallback;
+    }
+    const normalized = integer ? Math.round(parsed) : parsed;
+    return Math.max(min, Math.min(max, normalized));
+  };
+
+  return (
+    <input
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      value={draft}
+      onChange={(e) => {
+        const nextRaw = e.target.value;
+        setDraft(nextRaw);
+        const parsed = Number(nextRaw);
+        if (nextRaw.trim() !== '' && Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+          onCommit(integer ? Math.round(parsed) : parsed);
+        }
+      }}
+      onBlur={() => {
+        const clamped = clamp(draft);
+        setDraft(String(clamped));
+        if (clamped !== value) {
+          onCommit(clamped);
+        }
+      }}
+    />
+  );
+}
 
 interface SimConfiguratorProps {
   characterRole?: string;
@@ -9,6 +76,7 @@ interface SimConfiguratorProps {
   simcAvailable: boolean;
   qeAvailable?: boolean;
   running: boolean;
+  error?: string | null;
   onModeChange: (mode: UpgradeMode) => void;
   onSettingsChange: (next: SimSettings) => void;
   onCatalystChange?: (next: CatalystOptions) => void;
@@ -48,6 +116,7 @@ export function SimConfigurator({
   simcAvailable,
   qeAvailable = false,
   running,
+  error = null,
   onModeChange,
   onSettingsChange,
   onCatalystChange,
@@ -184,17 +253,13 @@ export function SimConfigurator({
 
                 <div className="field">
                   <label htmlFor="catalyst-max-charges">Max Charges to Spend</label>
-                  <input
+                  <ClampedNumberInput
                     id="catalyst-max-charges"
-                    type="number"
                     min={1}
                     max={8}
                     value={effectiveMaxCharges || 1}
-                    onChange={(e) =>
-                      updateCatalyst({
-                        maxCharges: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
-                      })
-                    }
+                    fallback={Math.max(1, availableCatalystCharges)}
+                    onCommit={(next) => updateCatalyst({ maxCharges: next })}
                   />
                   {effectiveMaxCharges > availableCatalystCharges && (
                     <span className="small-muted">
@@ -204,8 +269,10 @@ export function SimConfigurator({
                   )}
                 </div>
 
-                <div className="field">
-                  <label>Eligible Tier Slots</label>
+                <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}>
+                  <legend style={{ fontSize: '0.85rem', color: 'var(--muted)', padding: 0 }}>
+                    Eligible Tier Slots
+                  </legend>
                   <div className="checkbox-grid" style={{ marginTop: 4 }}>
                     {CATALYST_SLOTS.map(({ slot, label }) => {
                       const activeSlots =
@@ -224,7 +291,7 @@ export function SimConfigurator({
                       );
                     })}
                   </div>
-                </div>
+                </fieldset>
               </div>
             </div>
           )}
@@ -314,42 +381,41 @@ export function SimConfigurator({
               <label htmlFor="sim-targets">
                 Targets{isDungeonSlice ? ' (fixed by DungeonSlice)' : ''}
               </label>
-              <input
+              <ClampedNumberInput
                 id="sim-targets"
-                type="number"
                 min={1}
                 max={20}
                 disabled={isDungeonSlice}
                 value={isDungeonSlice ? 1 : settings.targets}
-                onChange={(e) => update('targets', Math.max(1, Number(e.target.value) || 1))}
+                fallback={1}
+                onCommit={(next) => update('targets', next)}
               />
             </div>
 
             <div className="field">
               <label htmlFor="sim-duration">Duration (seconds)</label>
-              <input
+              <ClampedNumberInput
                 id="sim-duration"
-                type="number"
                 min={30}
                 max={1200}
                 step={30}
                 value={settings.durationSec}
-                onChange={(e) =>
-                  update('durationSec', Math.max(30, Number(e.target.value) || (isDungeonSlice ? 360 : 300)))
-                }
+                fallback={isDungeonSlice ? 360 : 300}
+                onCommit={(next) => update('durationSec', next)}
               />
             </div>
 
             <div className="field">
               <label htmlFor="sim-target-error">Target Error (%)</label>
-              <input
+              <ClampedNumberInput
                 id="sim-target-error"
-                type="number"
                 min={0.05}
                 max={1.0}
                 step={0.05}
+                integer={false}
                 value={settings.targetError}
-                onChange={(e) => update('targetError', Number(e.target.value) || 0.2)}
+                fallback={0.2}
+                onCommit={(next) => update('targetError', next)}
               />
             </div>
 
@@ -438,6 +504,12 @@ export function SimConfigurator({
         <div className="banner warn" role="status">
           Local SimulationCraft binary is unavailable on the backend. Run via{' '}
           <code>docker compose up --build</code> to bundle <code>simc</code> automatically.
+        </div>
+      )}
+
+      {error && (
+        <div className="banner error" role="alert">
+          {error}
         </div>
       )}
 

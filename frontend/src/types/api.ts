@@ -271,7 +271,7 @@ export interface RankedLoadout {
   meanDps: number;
   dpsDelta: number;
   dpsDeltaPct: number;
-  swaps: GearSwap[];
+  swaps: GearSwap[] | null;
   budget: BudgetSummary;
   winningSimc?: string;
 }

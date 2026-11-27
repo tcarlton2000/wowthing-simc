@@ -552,5 +552,68 @@ describe('ProfileLoader browser storage persistence', () => {
   });
 });
 
+describe('Batch 3 UX & accessibility regressions', () => {
+  it('shows an error alert banner when RaidbotsExport clipboard copy fails', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    render(<RaidbotsExport characterName="Arthas" rawSimc="warrior=&quot;Arthas&quot;\n" />);
+    fireEvent.click(screen.getByRole('button', { name: /Copy \.simc for Raidbots/i }));
+
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveClass('error');
+      expect(alert).toHaveTextContent(/Clipboard write was blocked/i);
+    });
+  });
+
+  it('lets numeric inputs edit freely and clamps on blur, and renders inline sim errors', () => {
+    const onSettingsChange = vi.fn();
+    render(
+      <SimConfigurator
+        mode="existing"
+        settings={{
+          fightStyle: 'Patchwerk',
+          targets: 1,
+          durationSec: 300,
+          targetError: 0.2,
+          iterations: 0,
+          bloodlust: true,
+          arcaneIntellect: true,
+          battleShout: true,
+          fortitude: true,
+          markOfTheWild: true,
+          chaosBrand: true,
+          mysticTouch: true,
+          skyfury: true,
+          huntersMark: true,
+          bleeding: true,
+          flask: '',
+          food: '',
+          augmentRune: false,
+          potion: '',
+        }}
+        simcAvailable={true}
+        running={false}
+        error="Too many requests"
+        onModeChange={vi.fn()}
+        onSettingsChange={onSettingsChange}
+        onRunSim={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Too many requests');
+
+    const durationInput = screen.getByLabelText(/Duration \(seconds\)/i);
+    // Clearing mid-edit should NOT snap immediately to 30; blurring clamps/restores cleanly.
+    fireEvent.change(durationInput, { target: { value: '' } });
+    expect(durationInput).toHaveValue(null);
+    fireEvent.change(durationInput, { target: { value: '10' } });
+    expect(durationInput).toHaveValue(10);
+    fireEvent.blur(durationInput);
+    expect(onSettingsChange).toHaveBeenCalledWith(expect.objectContaining({ durationSec: 30 }));
+  });
+});
+
 
 
