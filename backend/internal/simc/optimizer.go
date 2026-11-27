@@ -665,12 +665,77 @@ func GenerateLegalLoadoutsWithScores(
 		}
 	}
 
+	// Precompute compact crest budget arrays for zero-allocation early pruning inside the beam loop.
+	orderedTracks := append([]upgrades.TrackRule(nil), rules.Tracks...)
+	sort.Slice(orderedTracks, func(i, j int) bool {
+		return orderedTracks[i].TierOrder < orderedTracks[j].TierOrder
+	})
+	numTracks := len(orderedTracks)
+	if numTracks > maxBeamTracks {
+		numTracks = maxBeamTracks
+	}
+	trackIdxByCurrency := make(map[int]int, numTracks)
+	var directCrests [maxBeamTracks]int
+	for i := 0; i < numTracks; i++ {
+		curID := orderedTracks[i].CrestCurrencyID
+		trackIdxByCurrency[curID] = i
+		if cb, ok := char.Currencies[curID]; ok && cb.Quantity > 0 {
+			directCrests[i] = cb.Quantity
+		}
+	}
+
+	// Pre-pack each group's choices into compact flat structs once so the inner beam loop does zero map allocations.
+	beamGroups := make([][]beamChoice, len(groups))
+	for gi, group := range groups {
+		bg := make([]beamChoice, len(group))
+		for ci, choice := range group {
+			entries := make([]beamEntry, 0, len(choice.assignments))
+			bc := beamChoice{
+				scoreDPS:   choice.scoreDPS,
+				scoreIlvl:  choice.scoreIlvl,
+				isBaseline: true,
+			}
+			for _, s := range equippedSlotOrder {
+				u, ok := choice.assignments[s]
+				if !ok {
+					continue
+				}
+				itemCopy := u
+				entries = append(entries, beamEntry{slot: s, item: &itemCopy})
+				bc.goldCost += itemCopy.GoldCost
+				if itemCopy.Catalyzed {
+					bc.catalystCharges++
+				}
+				if upgrades.IsTierSlot(s) && (itemCopy.Catalyzed || upgrades.IsTierSetItem(itemCopy.EffectiveItemID())) {
+					bc.tierDelta++
+				}
+				if itemCopy.BaseItem.IsEmbellished {
+					bc.embellishedDelta++
+				}
+				if itemCopy.CrestCost > 0 {
+					bc.hasCrestCost = true
+					if idx, ok := trackIdxByCurrency[itemCopy.CrestCurrency]; ok {
+						bc.crestDemand[idx] += itemCopy.CrestCost
+					}
+				}
+				if bc.isBaseline {
+					eq, hasEq := char.EquippedItems[s]
+					if !hasEq || eq.InstanceID != itemCopy.BaseItem.InstanceID || itemCopy.TargetItemLvl != eq.ItemLevel || itemCopy.Catalyzed {
+						bc.isBaseline = false
+					}
+				}
+			}
+			bc.entries = entries
+			bg[ci] = bc
+		}
+		beamGroups[gi] = bg
+	}
+
 	beam := []partialLoadout{{
-		slots:      make(map[int]upgrades.UpgradedItem, 16),
 		isBaseline: true,
 	}}
 
-	for gi, group := range groups {
+	for gi, group := range beamGroups {
 		if len(group) == 0 {
 			continue
 		}
@@ -678,47 +743,57 @@ func GenerateLegalLoadoutsWithScores(
 		nextBeam := make([]partialLoadout, 0, minInt(len(beam)*len(group), beamLimit*2))
 		for _, partial := range beam {
 			for _, choice := range group {
-				merged := make(map[int]upgrades.UpgradedItem, len(partial.slots)+len(choice.assignments))
-				for s, u := range partial.slots {
-					merged[s] = u
-				}
-				choiceGold := partial.goldCost
-				choiceCatalyst := partial.catalystCharges
-				choiceTier := partial.tierCount
-				choiceBaseline := partial.isBaseline
-				for s, u := range choice.assignments {
-					merged[s] = u
-					choiceGold += u.GoldCost
-					if u.Catalyzed {
-						choiceCatalyst++
-					}
-					if upgrades.IsTierSlot(s) && (u.Catalyzed || upgrades.IsTierSetItem(u.EffectiveItemID())) {
-						choiceTier++
-					}
-					if choiceBaseline {
-						eq, ok := char.EquippedItems[s]
-						if !ok || eq.InstanceID != u.BaseItem.InstanceID || u.TargetItemLvl != eq.ItemLevel || u.Catalyzed {
-							choiceBaseline = false
-						}
-					}
-				}
-				if choiceGold > char.Gold || choiceCatalyst > maxCatalyst || !isPartialLegalityOK(merged) {
+				choiceGold := partial.goldCost + choice.goldCost
+				if choiceGold > char.Gold {
 					continue
 				}
+				choiceCatalyst := partial.catalystCharges + choice.catalystCharges
+				if choiceCatalyst > maxCatalyst {
+					continue
+				}
+				choiceEmbellished := partial.embellishedCount + choice.embellishedDelta
+				if choiceEmbellished > 2 {
+					continue
+				}
+				choiceTier := partial.tierCount + choice.tierDelta
 				// Midnight S2 Matrix Catalyst preserves exact stats via redirected_base_stats, so spending
 				// a Catalyst charge to reach 5/5 tier pieces (or ending on 1pc/3pc with no tier slots left)
 				// gives zero stat or set-bonus gain while wasting a charge and beam capacity.
 				if choiceCatalyst > 0 && (choiceTier > 4 || (remTier == 0 && choiceTier != 2 && choiceTier != 4)) {
 					continue
 				}
+				if choice.hasCrestCost && (opts.Mode == upgrades.ModeExisting || opts.Mode == upgrades.ModeGoldOnly) {
+					continue
+				}
+				nextCrests := partial.crestDemand
+				if choice.hasCrestCost && numTracks > 0 {
+					for t := 0; t < numTracks; t++ {
+						nextCrests[t] += choice.crestDemand[t]
+					}
+					if !canAffordPartialCrests(nextCrests, directCrests, numTracks, rules.UpConversionCost, rules.UpConversionYield) {
+						continue
+					}
+				}
+				if !canAddEntriesLegally(partial.slots, choice.entries) {
+					continue
+				}
+
+				nextSlots := partial.slots
+				for _, e := range choice.entries {
+					if e.slot >= 0 && e.slot < len(nextSlots) {
+						nextSlots[e.slot] = e.item
+					}
+				}
 				nextBeam = append(nextBeam, partialLoadout{
-					slots:           merged,
-					scoreDPS:        partial.scoreDPS + choice.scoreDPS,
-					scoreIlvl:       partial.scoreIlvl + choice.scoreIlvl,
-					goldCost:        choiceGold,
-					catalystCharges: choiceCatalyst,
-					tierCount:       choiceTier,
-					isBaseline:      choiceBaseline,
+					slots:            nextSlots,
+					scoreDPS:         partial.scoreDPS + choice.scoreDPS,
+					scoreIlvl:        partial.scoreIlvl + choice.scoreIlvl,
+					goldCost:         choiceGold,
+					catalystCharges:  choiceCatalyst,
+					tierCount:        choiceTier,
+					embellishedCount: choiceEmbellished,
+					crestDemand:      nextCrests,
+					isBaseline:       partial.isBaseline && choice.isBaseline,
 				})
 			}
 		}
@@ -757,16 +832,17 @@ func GenerateLegalLoadoutsWithScores(
 			}
 			break
 		}
-		if !isLoadoutGloballyLegal(p.slots) {
+		slotMap := materializePartialSlots(p.slots)
+		if !isLoadoutGloballyLegal(slotMap) {
 			continue
 		}
-		budget := upgrades.CheckLoadoutBudgetWithCatalyst(p.slots, opts.Mode, rules, char.Gold, char.Currencies, maxCatalyst)
+		budget := upgrades.CheckLoadoutBudgetWithCatalyst(slotMap, opts.Mode, rules, char.Gold, char.Currencies, maxCatalyst)
 		if !budget.Affordable {
 			continue
 		}
 		candidates = append(candidates, CandidateLoadout{
 			ID:     fmt.Sprintf("c_%d", len(candidates)+1),
-			Slots:  p.slots,
+			Slots:  slotMap,
 			Budget: budget,
 		})
 	}
@@ -790,14 +866,103 @@ func isWeaponInvType(invType int) bool {
 	}
 }
 
+const maxBeamTracks = 8
+
+type beamEntry struct {
+	slot int
+	item *upgrades.UpgradedItem
+}
+
+type beamChoice struct {
+	entries          []beamEntry
+	scoreDPS         float64
+	scoreIlvl        int
+	goldCost         int64
+	catalystCharges  int
+	tierDelta        int
+	embellishedDelta int
+	crestDemand      [maxBeamTracks]int
+	hasCrestCost     bool
+	isBaseline       bool
+}
+
 type partialLoadout struct {
-	slots           map[int]upgrades.UpgradedItem
-	scoreDPS        float64
-	scoreIlvl       int
-	goldCost        int64
-	catalystCharges int
-	tierCount       int
-	isBaseline      bool
+	slots            [18]*upgrades.UpgradedItem
+	scoreDPS         float64
+	scoreIlvl        int
+	goldCost         int64
+	catalystCharges  int
+	tierCount        int
+	embellishedCount int
+	crestDemand      [maxBeamTracks]int
+	isBaseline       bool
+}
+
+func canAffordPartialCrests(demand, direct [maxBeamTracks]int, numTracks, convCost, convYield int) bool {
+	carry := 0
+	for t := 0; t < numTracks; t++ {
+		avail := direct[t] + carry
+		if demand[t] > avail {
+			return false
+		}
+		surplus := avail - demand[t]
+		if convCost > 0 && convYield > 0 {
+			carry = (surplus / convCost) * convYield
+		} else {
+			carry = 0
+		}
+	}
+	return true
+}
+
+func canAddEntriesLegally(existing [18]*upgrades.UpgradedItem, entries []beamEntry) bool {
+	for i, e := range entries {
+		it := e.item.BaseItem
+		limitMatches := 0
+		checkLimit := it.LimitCategory > 0 && it.LimitCount > 0
+
+		for s := 1; s < len(existing); s++ {
+			prev := existing[s]
+			if prev == nil {
+				continue
+			}
+			if it.InstanceID != "" && prev.BaseItem.InstanceID == it.InstanceID {
+				return false
+			}
+			if it.Unique == 1 && prev.BaseItem.Unique == 1 && prev.BaseItem.ItemID == it.ItemID {
+				return false
+			}
+			if checkLimit && prev.BaseItem.LimitCategory == it.LimitCategory {
+				limitMatches++
+			}
+		}
+		for j := 0; j < i; j++ {
+			prev := entries[j].item
+			if it.InstanceID != "" && prev.BaseItem.InstanceID == it.InstanceID {
+				return false
+			}
+			if it.Unique == 1 && prev.BaseItem.Unique == 1 && prev.BaseItem.ItemID == it.ItemID {
+				return false
+			}
+			if checkLimit && prev.BaseItem.LimitCategory == it.LimitCategory {
+				limitMatches++
+			}
+		}
+		if checkLimit && limitMatches+1 > it.LimitCount {
+			return false
+		}
+	}
+	return true
+}
+
+func materializePartialSlots(slots [18]*upgrades.UpgradedItem) map[int]upgrades.UpgradedItem {
+	m := make(map[int]upgrades.UpgradedItem, 16)
+	for s := 1; s < len(slots); s++ {
+		if slots[s] != nil {
+			m[s] = *slots[s]
+		}
+	}
+	return m
 }
 
 func sortPartialLoadouts(list []partialLoadout) {

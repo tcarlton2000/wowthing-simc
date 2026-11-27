@@ -559,21 +559,31 @@ func parseCharacterArray(
 			if len(itemArr) < 11 {
 				continue
 			}
-			var location, bagID, slot, itemID, ctxVal, craftedQ, enchantID, ilvl, quality int
+			var location, slot, itemID int
 			_ = json.Unmarshal(itemArr[0], &location)
-			_ = json.Unmarshal(itemArr[1], &bagID)
+			// Fast-path filter before unmarshaling remaining fields: skip bank, warbank, reagent bag, and container headers.
+			if location != ItemLocationBags {
+				continue
+			}
 			_ = json.Unmarshal(itemArr[2], &slot)
 			_ = json.Unmarshal(itemArr[3], &itemID)
+			if slot <= 0 || itemID <= 0 {
+				continue
+			}
+			// Fast-path filter non-equippable items before unmarshaling remaining fields when item metadata is present.
+			if itemMeta != nil {
+				if meta, ok := itemMeta.Items[itemID]; ok && !IsEquippableGearInventoryType(meta.InventoryType) {
+					continue
+				}
+			}
+
+			var bagID, ctxVal, craftedQ, enchantID, ilvl, quality int
+			_ = json.Unmarshal(itemArr[1], &bagID)
 			_ = json.Unmarshal(itemArr[5], &ctxVal)
 			_ = json.Unmarshal(itemArr[6], &craftedQ)
 			_ = json.Unmarshal(itemArr[7], &enchantID)
 			_ = json.Unmarshal(itemArr[8], &ilvl)
 			_ = json.Unmarshal(itemArr[9], &quality)
-
-			// Only items inside character bags (slot > 0; slot == 0 is the bag container itself).
-			if location != ItemLocationBags || slot <= 0 || itemID <= 0 {
-				continue
-			}
 
 			var bonusIDs, gemIDs []int
 			if len(itemArr) > 11 {

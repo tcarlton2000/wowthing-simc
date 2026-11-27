@@ -128,7 +128,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (*SimJob, error) {
 	return job, nil
 }
 
-// ListJobs returns recent simulation jobs ordered newest first.
+// ListJobs returns recent simulation jobs ordered newest first (omitting large result_json blobs).
 func (s *Store) ListJobs(ctx context.Context, limit int) ([]SimJob, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 25
@@ -136,7 +136,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]SimJob, error) {
 	rows, err := s.sqlDB.QueryContext(ctx, `
 		SELECT id, character_name, realm_slug, region, spec_name, upgrade_mode,
 		       status, stage, progress_pct, total_combinations, settings_json,
-		       result_json, error_message, created_at, updated_at, completed_at
+		       '' AS result_json, error_message, created_at, updated_at, completed_at
 		FROM sim_jobs ORDER BY created_at DESC, rowid DESC LIMIT ?
 	`, limit)
 	if err != nil {

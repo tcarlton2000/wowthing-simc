@@ -34,7 +34,7 @@ func Open(path string) (*Store, error) {
 
 	dsn := path
 	if path != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
+		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
 	}
 
 	sqlDB, err := sql.Open("sqlite", dsn)

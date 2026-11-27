@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -36,10 +37,25 @@ type Server struct {
 	mu         sync.Mutex
 	activeJobs map[string]context.CancelFunc
 	wg         sync.WaitGroup
+	simSem     chan struct{}
+
+	healthMu        sync.Mutex
+	healthCheckedAt time.Time
+	cachedSimcVer   string
+	cachedSimcErr   error
+	cachedQEVer     string
+	cachedQEErr     error
 }
 
 // NewServer creates an API server instance.
 func NewServer(cfg config.Config, store *db.Store, wtClient *wowthing.Client, runner *simc.Runner, rules upgrades.SeasonRules) *Server {
+	maxConc := cfg.MaxConcurrentSims
+	if maxConc <= 0 {
+		maxConc = 1
+	}
+	if maxConc > 4 {
+		maxConc = 4
+	}
 	return &Server{
 		cfg:        cfg,
 		store:      store,
@@ -47,6 +63,7 @@ func NewServer(cfg config.Config, store *db.Store, wtClient *wowthing.Client, ru
 		runner:     runner,
 		rules:      rules,
 		activeJobs: make(map[string]context.CancelFunc),
+		simSem:     make(chan struct{}, maxConc),
 	}
 }
 
@@ -117,11 +134,29 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	})
 }
 
+const healthProbeCacheTTL = 60 * time.Second
+
+func (s *Server) probeEnginesCached(ctx context.Context) (simcVer string, simcErr error, qeVer string, qeErr error) {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+
+	if !s.healthCheckedAt.IsZero() && time.Since(s.healthCheckedAt) < healthProbeCacheTTL {
+		return s.cachedSimcVer, s.cachedSimcErr, s.cachedQEVer, s.cachedQEErr
+	}
+	simcVer, simcErr = s.runner.CheckVersion(ctx)
+	qeVer, qeErr = s.runner.CheckQEVersion(ctx)
+	s.cachedSimcVer = simcVer
+	s.cachedSimcErr = simcErr
+	s.cachedQEVer = qeVer
+	s.cachedQEErr = qeErr
+	s.healthCheckedAt = time.Now()
+	return simcVer, simcErr, qeVer, qeErr
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	dbErr := s.store.Ping(ctx)
-	simcVersion, simcErr := s.runner.CheckVersion(ctx)
-	qeVersion, qeErr := s.runner.CheckQEVersion(ctx)
+	simcVersion, simcErr, qeVersion, qeErr := s.probeEnginesCached(ctx)
 
 	status := "ok"
 	httpCode := http.StatusOK
@@ -181,7 +216,46 @@ func (s *Server) handleFetchUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Trim CompletedAchieves to only Warband crest-discount achievement IDs used by active season rules
+	// instead of duplicating thousands of unrelated account achievements onto every character in JSON.
+	relevantAchieves := s.relevantWarbandAchieveIDs()
+	userResp.CompletedAchieves = filterAchievements(userResp.CompletedAchieves, relevantAchieves)
+	for i := range userResp.Characters {
+		userResp.Characters[i].CompletedAchieves = filterAchievements(userResp.Characters[i].CompletedAchieves, relevantAchieves)
+	}
+
 	writeJSON(w, http.StatusOK, userResp)
+}
+
+func (s *Server) relevantWarbandAchieveIDs() map[int]bool {
+	var relevant map[int]bool
+	for _, track := range s.rules.Tracks {
+		for _, achID := range track.WarbandAchieveIDs {
+			if achID > 0 {
+				if relevant == nil {
+					relevant = make(map[int]bool)
+				}
+				relevant[achID] = true
+			}
+		}
+	}
+	return relevant
+}
+
+func filterAchievements(in map[int]int64, keep map[int]bool) map[int]int64 {
+	if len(in) == 0 || len(keep) == 0 {
+		return nil
+	}
+	var out map[int]int64
+	for id := range keep {
+		if ts, ok := in[id]; ok && ts > 0 {
+			if out == nil {
+				out = make(map[int]int64, len(keep))
+			}
+			out[id] = ts
+		}
+	}
+	return out
 }
 
 func (s *Server) handlePrepareCharacter(w http.ResponseWriter, r *http.Request) {
@@ -391,6 +465,15 @@ func (s *Server) executeSimJob(
 	}()
 
 	bgCtx := context.Background()
+	// Wait for an execution slot while keeping job status as "queued" and respecting cancellation.
+	select {
+	case s.simSem <- struct{}{}:
+		defer func() { <-s.simSem }()
+	case <-ctx.Done():
+		_ = s.store.FailJob(bgCtx, jobID, db.JobStatusCancelled, "cancelled by user")
+		return
+	}
+
 	if ctx.Err() != nil {
 		_ = s.store.FailJob(bgCtx, jobID, db.JobStatusCancelled, "cancelled by user")
 		return
@@ -458,11 +541,14 @@ func (s *Server) handleGetSim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := map[string]any{"job": job}
+	jobResp := *job
+	resp := map[string]any{"job": &jobResp}
 	if job.ResultJSON != "" {
 		var parsed simc.OptimizationResult
 		if json.Unmarshal([]byte(job.ResultJSON), &parsed) == nil {
 			resp["result"] = parsed
+			// Omit redundant raw resultJson string when parsed result is already attached.
+			jobResp.ResultJSON = ""
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)

@@ -22,6 +22,8 @@ var (
 
 var hashFromURLRe = regexp.MustCompile(`\.([0-9a-fA-F]{32})\.json`)
 
+const metadataCacheTTL = 6 * time.Hour
+
 // Client fetches user data, achievements, and cached static/item metadata from wowthing.org.
 type Client struct {
 	baseURL        string
@@ -29,9 +31,14 @@ type Client struct {
 	store          *db.Store
 	talentResolver *TalentResolver
 
-	mu         sync.RWMutex
-	staticMeta *StaticMetadata
-	itemMeta   *ItemMetadata
+	mu             sync.RWMutex
+	staticMeta     *StaticMetadata
+	staticLoadedAt time.Time
+	itemMeta       *ItemMetadata
+	itemLoadedAt   time.Time
+
+	staticFetchMu sync.Mutex
+	itemFetchMu   sync.Mutex
 }
 
 // NewClient constructs a wowthing.org client backed by SQLite metadata caching.
@@ -180,10 +187,22 @@ func (c *Client) FetchExternalTalents(ctx context.Context, char *CharacterProfil
 	return nil
 }
 
-// GetStaticMetadata returns cached static-enUS metadata, refreshing only when hash changes.
+// GetStaticMetadata returns cached static-enUS metadata, refreshing after TTL when hash changes.
 func (c *Client) GetStaticMetadata(ctx context.Context) (*StaticMetadata, error) {
 	c.mu.RLock()
-	if c.staticMeta != nil {
+	if c.staticMeta != nil && time.Since(c.staticLoadedAt) < metadataCacheTTL {
+		m := c.staticMeta
+		c.mu.RUnlock()
+		return m, nil
+	}
+	c.mu.RUnlock()
+
+	c.staticFetchMu.Lock()
+	defer c.staticFetchMu.Unlock()
+
+	// Double-check after acquiring fetch mutex so concurrent callers share a single download/parse.
+	c.mu.RLock()
+	if c.staticMeta != nil && time.Since(c.staticLoadedAt) < metadataCacheTTL {
 		m := c.staticMeta
 		c.mu.RUnlock()
 		return m, nil
@@ -201,14 +220,26 @@ func (c *Client) GetStaticMetadata(ctx context.Context) (*StaticMetadata, error)
 
 	c.mu.Lock()
 	c.staticMeta = parsed
+	c.staticLoadedAt = time.Now()
 	c.mu.Unlock()
 	return parsed, nil
 }
 
-// GetItemMetadata returns cached item-enUS metadata, refreshing only when hash changes.
+// GetItemMetadata returns cached item-enUS metadata, refreshing after TTL when hash changes.
 func (c *Client) GetItemMetadata(ctx context.Context) (*ItemMetadata, error) {
 	c.mu.RLock()
-	if c.itemMeta != nil {
+	if c.itemMeta != nil && time.Since(c.itemLoadedAt) < metadataCacheTTL {
+		m := c.itemMeta
+		c.mu.RUnlock()
+		return m, nil
+	}
+	c.mu.RUnlock()
+
+	c.itemFetchMu.Lock()
+	defer c.itemFetchMu.Unlock()
+
+	c.mu.RLock()
+	if c.itemMeta != nil && time.Since(c.itemLoadedAt) < metadataCacheTTL {
 		m := c.itemMeta
 		c.mu.RUnlock()
 		return m, nil
@@ -226,6 +257,7 @@ func (c *Client) GetItemMetadata(ctx context.Context) (*ItemMetadata, error) {
 
 	c.mu.Lock()
 	c.itemMeta = parsed
+	c.itemLoadedAt = time.Now()
 	c.mu.Unlock()
 	return parsed, nil
 }

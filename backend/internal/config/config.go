@@ -15,9 +15,10 @@ type Config struct {
 	SimcBin          string
 	NodeBin          string
 	QERunnerScript   string
-	SimcThreads      int
-	SimcTimeout      time.Duration
-	MaxCombinations  int
+	SimcThreads       int
+	SimcTimeout       time.Duration
+	MaxCombinations   int
+	MaxConcurrentSims int
 	WowthingBaseURL  string
 	RaiderIOBaseURL  string
 	BnetClientID     string
@@ -42,9 +43,10 @@ func Load() Config {
 		SimcBin:          envString("SIMC_BIN", "simc"),
 		NodeBin:          envString("NODE_BIN", "node"),
 		QERunnerScript:   envString("QE_RUNNER_SCRIPT", ""),
-		SimcThreads:      envInt("SIMC_THREADS", defaultThreads),
-		SimcTimeout:      time.Duration(envInt("SIMC_TIMEOUT_SECONDS", 1200)) * time.Second,
-		MaxCombinations:  envInt("MAX_COMBINATIONS", 250),
+		SimcThreads:       envInt("SIMC_THREADS", defaultThreads),
+		SimcTimeout:       time.Duration(envInt("SIMC_TIMEOUT_SECONDS", 1200)) * time.Second,
+		MaxCombinations:   envInt("MAX_COMBINATIONS", 250),
+		MaxConcurrentSims: envInt("MAX_CONCURRENT_SIMS", 1),
 		WowthingBaseURL:  envString("WOWTHING_BASE_URL", "https://wowthing.org"),
 		RaiderIOBaseURL:  envString("RAIDERIO_BASE_URL", "https://raider.io"),
 		BnetClientID:     os.Getenv("BNET_CLIENT_ID"),

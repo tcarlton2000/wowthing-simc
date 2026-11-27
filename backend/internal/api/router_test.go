@@ -288,5 +288,80 @@ exit 0
 	if err != nil || got == nil || got.Status != db.JobStatusCancelled {
 		t.Fatalf("expected cancelled job to remain immutable, got %+v err=%v", got, err)
 	}
+
+	// 6. ListJobs omits resultJson blobs and handleGetSim avoids duplicating resultJson when result parses cleanly.
+	doneJob := db.SimJob{
+		ID: "payload-trim-1", CharacterName: "Arthas", RealmSlug: "illidan", Region: "us",
+		SpecName: "Arms", UpgradeMode: "existing", Status: db.JobStatusRunning, Stage: "running",
+	}
+	if err := store.CreateJob(ctx, doneJob); err != nil {
+		t.Fatalf("CreateJob doneJob: %v", err)
+	}
+	if err := store.CompleteJob(ctx, doneJob.ID, `{"baselineDps":123456,"winning":{"candidateId":"baseline","meanDps":123456}}`, 10); err != nil {
+		t.Fatalf("CompleteJob: %v", err)
+	}
+	listResp, err := http.Get(ts.URL + "/api/sims")
+	if err != nil || listResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sims failed: %v err=%v", listResp, err)
+	}
+	var listed struct {
+		Jobs []db.SimJob `json:"jobs"`
+	}
+	_ = json.NewDecoder(listResp.Body).Decode(&listed)
+	_ = listResp.Body.Close()
+	for _, j := range listed.Jobs {
+		if j.ResultJSON != "" {
+			t.Fatalf("expected ListJobs to omit resultJson, got %d bytes on %s", len(j.ResultJSON), j.ID)
+		}
+	}
+
+	getResp, err := http.Get(ts.URL + "/api/sims/" + doneJob.ID)
+	if err != nil || getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sims/{id} failed: %v err=%v", getResp, err)
+	}
+	var detail struct {
+		Job    db.SimJob                `json:"job"`
+		Result *simc.OptimizationResult `json:"result"`
+	}
+	_ = json.NewDecoder(getResp.Body).Decode(&detail)
+	_ = getResp.Body.Close()
+	if detail.Result == nil || detail.Result.BaselineDPS != 123456 {
+		t.Fatalf("expected parsed result in GET /api/sims/{id}, got %+v", detail.Result)
+	}
+	if detail.Job.ResultJSON != "" {
+		t.Fatalf("expected redundant job.resultJson to be omitted when result is present")
+	}
+
+	// 7. filterAchievements strips unrelated achievements while retaining configured Warband IDs.
+	filtered := filterAchievements(map[int]int64{100: 1700000000, 200: 1700000001}, map[int]bool{200: true})
+	if len(filtered) != 1 || filtered[200] != 1700000001 {
+		t.Fatalf("expected only achievement 200 retained, got %+v", filtered)
+	}
+	if nilFiltered := filterAchievements(map[int]int64{100: 1700000000}, nil); nilFiltered != nil {
+		t.Fatalf("expected nil map when no relevant achievements configured, got %+v", nilFiltered)
+	}
+}
+
+func TestAPI_HealthProbeCaching(t *testing.T) {
+	counterFile := filepath.Join(t.TempDir(), "probe.count")
+	script := "#!/bin/sh\necho x >> " + counterFile + "\necho 'SimulationCraft 1200-01'\nexit 0\n"
+	ts, _, cleanup := setupTestAPI(t, script)
+	defer cleanup()
+
+	for i := 0; i < 3; i++ {
+		resp, err := http.Get(ts.URL + "/api/health")
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("health[%d] failed: %v err=%v", i, resp, err)
+		}
+		_ = resp.Body.Close()
+	}
+	raw, err := os.ReadFile(counterFile)
+	if err != nil {
+		t.Fatalf("read probe counter: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected simc version probe to be cached across 3 health checks, ran %d times", len(lines))
+	}
 }
 

@@ -1282,6 +1282,45 @@ func TestOptimizerCorrectness_WandSingleRingPinsFuryAndSegfault(t *testing.T) {
 	}
 }
 
+func TestBeamSearchEarlyCrestPruningAndIncrementalLegality(t *testing.T) {
+	// Direct + multi-hop upward crest conversion (45 -> 15):
+	// direct = [45, 30, 0] can mint 15 tier-1 -> 45 tier-1 -> 15 tier-2.
+	direct := [maxBeamTracks]int{45, 30, 0}
+	if !canAffordPartialCrests([maxBeamTracks]int{0, 0, 15}, direct, 3, 45, 15) {
+		t.Fatalf("expected 45 tier-0 + 30 tier-1 to afford 15 tier-2 via cascading up-conversion")
+	}
+	if canAffordPartialCrests([maxBeamTracks]int{0, 0, 20}, direct, 3, 45, 15) {
+		t.Fatalf("expected 45 tier-0 + 30 tier-1 to NOT afford 20 tier-2")
+	}
+	if canAffordPartialCrests([maxBeamTracks]int{0, 0, 15}, [maxBeamTracks]int{0, 30, 0}, 3, 45, 15) {
+		t.Fatalf("expected 30 tier-1 alone to NOT afford 15 tier-2")
+	}
+
+	// Incremental legality catches duplicate InstanceID, Unique==1 ItemID, and LimitCategory overflow.
+	var existing [18]*upgrades.UpgradedItem
+	ring1 := upgrades.UpgradedItem{
+		BaseItem: wowthing.GearItem{InstanceID: "inst-1", ItemID: 50001, Unique: 1, LimitCategory: 99, LimitCount: 1},
+	}
+	existing[wowthing.SlotRing1] = &ring1
+
+	dupInst := upgrades.UpgradedItem{BaseItem: wowthing.GearItem{InstanceID: "inst-1", ItemID: 50002}}
+	if canAddEntriesLegally(existing, []beamEntry{{slot: wowthing.SlotRing2, item: &dupInst}}) {
+		t.Fatalf("expected duplicate InstanceID rejected")
+	}
+	dupUnique := upgrades.UpgradedItem{BaseItem: wowthing.GearItem{InstanceID: "inst-2", ItemID: 50001, Unique: 1}}
+	if canAddEntriesLegally(existing, []beamEntry{{slot: wowthing.SlotRing2, item: &dupUnique}}) {
+		t.Fatalf("expected duplicate Unique==1 ItemID rejected")
+	}
+	dupLimit := upgrades.UpgradedItem{BaseItem: wowthing.GearItem{InstanceID: "inst-3", ItemID: 50003, LimitCategory: 99, LimitCount: 1}}
+	if canAddEntriesLegally(existing, []beamEntry{{slot: wowthing.SlotRing2, item: &dupLimit}}) {
+		t.Fatalf("expected LimitCategory overflow rejected")
+	}
+	okItem := upgrades.UpgradedItem{BaseItem: wowthing.GearItem{InstanceID: "inst-4", ItemID: 50004}}
+	if !canAddEntriesLegally(existing, []beamEntry{{slot: wowthing.SlotRing2, item: &okItem}}) {
+		t.Fatalf("expected legal non-conflicting item accepted")
+	}
+}
+
 
 
 
