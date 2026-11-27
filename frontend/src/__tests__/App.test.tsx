@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { CharacterOverview } from '../components/CharacterOverview';
+import { ProfileLoader } from '../components/ProfileLoader';
 import { RaidbotsExport } from '../components/RaidbotsExport';
 import { SimConfigurator } from '../components/SimConfigurator';
 import { SimResults } from '../components/SimResults';
@@ -458,5 +459,81 @@ describe('Matrix Catalyst Configurator & Results UI', () => {
     expect(screen.getByText('90g')).toBeInTheDocument();
   });
 });
+
+describe('ProfileLoader localStorage persistence', () => {
+  it('saves and restores WoWthing URL and session cookie across refreshes and clears on demand', () => {
+    const backing = new Map<string, string>();
+    const storageMock: Storage = {
+      get length() {
+        return backing.size;
+      },
+      clear: () => backing.clear(),
+      getItem: (key: string) => backing.get(key) ?? null,
+      key: (index: number) => Array.from(backing.keys())[index] ?? null,
+      removeItem: (key: string) => {
+        backing.delete(key);
+      },
+      setItem: (key: string, value: string) => {
+        backing.set(key, String(value));
+      },
+    };
+    vi.stubGlobal('localStorage', storageMock);
+    const onFetchUser = vi.fn();
+
+    try {
+      const { unmount } = render(
+        <ProfileLoader
+          loading={false}
+          error={null}
+          userData={null}
+          selectedCharId={null}
+          onFetchUser={onFetchUser}
+          onSelectCharacter={vi.fn()}
+        />
+      );
+
+      fireEvent.change(screen.getByLabelText(/WoWthing Username or Profile URL/i), {
+        target: { value: 'https://wowthing.org/user/tcarlton' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Private Access/i }));
+      fireEvent.change(screen.getByLabelText(/wowthing\.org Session Cookie/i), {
+        target: { value: 'CfDJ8_test_cookie_value' },
+      });
+      unmount();
+
+      // Simulate page refresh by re-mounting ProfileLoader.
+      render(
+        <ProfileLoader
+          loading={false}
+          error={null}
+          userData={null}
+          selectedCharId={null}
+          onFetchUser={onFetchUser}
+          onSelectCharacter={vi.fn()}
+        />
+      );
+
+      expect(screen.getByLabelText(/WoWthing Username or Profile URL/i)).toHaveValue(
+        'https://wowthing.org/user/tcarlton'
+      );
+      expect(screen.getByLabelText(/wowthing\.org Session Cookie/i)).toHaveValue(
+        'CfDJ8_test_cookie_value'
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Load Profile/i }));
+      expect(onFetchUser).toHaveBeenCalledWith(
+        'https://wowthing.org/user/tcarlton',
+        'CfDJ8_test_cookie_value'
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Clear Saved/i }));
+      expect(window.localStorage.getItem('wowthing-simc.username')).toBeNull();
+      expect(window.localStorage.getItem('wowthing-simc.sessionCookie')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 
 

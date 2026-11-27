@@ -1,5 +1,37 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { CharacterProfile, UserCharactersResponse } from '../types/api';
+
+const STORAGE_USERNAME_KEY = 'wowthing-simc.username';
+const STORAGE_COOKIE_KEY = 'wowthing-simc.sessionCookie';
+const STORAGE_REMEMBER_KEY = 'wowthing-simc.remember';
+
+function readStorage(key: string): string {
+  try {
+    return window.localStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    if (value) {
+      window.localStorage.setItem(key, value);
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors (e.g. private browsing restrictions).
+  }
+}
+
+function removeStorage(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 interface ProfileLoaderProps {
   loading: boolean;
@@ -18,15 +50,35 @@ export function ProfileLoader({
   onFetchUser,
   onSelectCharacter,
 }: ProfileLoaderProps) {
-  const [username, setUsername] = useState('');
-  const [showPrivate, setShowPrivate] = useState(false);
-  const [sessionCookie, setSessionCookie] = useState('');
+  const [remember, setRemember] = useState<boolean>(() => readStorage(STORAGE_REMEMBER_KEY) !== '0');
+  const [username, setUsername] = useState<string>(() => readStorage(STORAGE_USERNAME_KEY));
+  const [sessionCookie, setSessionCookie] = useState<string>(() => readStorage(STORAGE_COOKIE_KEY));
+  const [showPrivate, setShowPrivate] = useState<boolean>(() => Boolean(readStorage(STORAGE_COOKIE_KEY)));
   const [filter, setFilter] = useState('');
+
+  useEffect(() => {
+    writeStorage(STORAGE_REMEMBER_KEY, remember ? '1' : '0');
+    if (remember) {
+      writeStorage(STORAGE_USERNAME_KEY, username);
+      writeStorage(STORAGE_COOKIE_KEY, sessionCookie);
+    } else {
+      removeStorage(STORAGE_USERNAME_KEY);
+      removeStorage(STORAGE_COOKIE_KEY);
+    }
+  }, [remember, username, sessionCookie]);
+
+  const handleClearSaved = () => {
+    setUsername('');
+    setSessionCookie('');
+    setShowPrivate(false);
+    removeStorage(STORAGE_USERNAME_KEY);
+    removeStorage(STORAGE_COOKIE_KEY);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!username.trim()) return;
-    onFetchUser(username.trim(), showPrivate ? sessionCookie.trim() : '');
+    onFetchUser(username.trim(), sessionCookie.trim());
   };
 
   const filteredChars = (userData?.characters ?? []).filter((ch) => {
@@ -66,8 +118,29 @@ export function ProfileLoader({
             onClick={() => setShowPrivate((v) => !v)}
             aria-expanded={showPrivate}
           >
-            {showPrivate ? 'Hide Private Cookie' : 'Private Access (Bags & Gold)'}
+            {showPrivate
+              ? 'Hide Private Cookie'
+              : sessionCookie.trim()
+              ? 'Private Cookie (Saved)'
+              : 'Private Access (Bags & Gold)'}
           </button>
+        </div>
+
+        <div className="form-row" style={{ marginTop: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => setRemember(e.target.checked)}
+            />
+            Remember WoWthing link &amp; cookie in this browser
+          </label>
+
+          {(username || sessionCookie) && (
+            <button type="button" onClick={handleClearSaved}>
+              Clear Saved
+            </button>
+          )}
         </div>
 
         {showPrivate && (
@@ -79,13 +152,14 @@ export function ProfileLoader({
               id="wt-cookie"
               type="password"
               autoComplete="off"
-              placeholder="Paste .AspNetCore.Identity.Application cookie value (sent only to wowthing.org, never stored)"
+              placeholder="Paste .AspNetCore.Identity.Application cookie value"
               value={sessionCookie}
               onChange={(e) => setSessionCookie(e.target.value)}
             />
             <span className="small-muted">
               Note: wowthing.org strips bag items and character gold from unauthenticated public endpoints.
-              Your cookie is forwarded per-request over HTTPS to wowthing.org and never logged or saved to SQLite.
+              When remembered, your link &amp; cookie are stored only in this browser&apos;s localStorage and
+              forwarded per-request over HTTPS to wowthing.org (never logged or saved to SQLite on the server).
             </span>
           </div>
         )}
