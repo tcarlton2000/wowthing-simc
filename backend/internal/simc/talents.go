@@ -79,6 +79,9 @@ func (r *Runner) ValidateTalentHash(ctx context.Context, char wowthing.Character
 	cmd.Stderr = &combinedBuf
 
 	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	msg := strings.TrimSpace(combinedBuf.String())
 	lower := strings.ToLower(msg)
 	if runErr != nil || strings.Contains(lower, "error:") {

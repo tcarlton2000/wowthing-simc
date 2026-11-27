@@ -56,13 +56,48 @@ func DefaultSimSettings() SimSettings {
 }
 
 var allowedFightStyles = map[string]bool{
-	"Patchwerk":       true,
-	"DungeonSlice":    true,
-	"HecticAddCleave": true,
-	"CleaveAdd":       true,
-	"LightMovement":   true,
-	"HeavyMovement":   true,
+	"Patchwerk":        true,
+	"DungeonSlice":     true,
+	"HecticAddCleave":  true,
+	"CleaveAdd":        true,
+	"LightMovement":    true,
+	"HeavyMovement":    true,
 	"CastingPatchwerk": true,
+}
+
+var allowedSimcClasses = map[string]bool{
+	"warrior":     true,
+	"paladin":     true,
+	"hunter":      true,
+	"rogue":       true,
+	"priest":      true,
+	"deathknight": true,
+	"shaman":      true,
+	"mage":        true,
+	"warlock":     true,
+	"monk":        true,
+	"druid":       true,
+	"demonhunter": true,
+	"evoker":      true,
+}
+
+var allowedSimcRoles = map[string]bool{
+	"tank":   true,
+	"heal":   true,
+	"attack": true,
+	"spell":  true,
+}
+
+var allowedSimcRegions = map[string]bool{
+	"us": true,
+	"eu": true,
+	"kr": true,
+	"tw": true,
+}
+
+// IsValidClassSlug returns true when s normalizes to one of the 13 valid SimulationCraft WoW classes.
+func IsValidClassSlug(s string) bool {
+	return allowedSimcClasses[wowthing.NormalizeSimcClassSlug(s)]
 }
 
 // Sanitize clamps and validates SimSettings to prevent invalid or unsafe SimC directives.
@@ -99,6 +134,8 @@ func (s SimSettings) Sanitize() SimSettings {
 	}
 	if out.TargetError <= 0 || out.TargetError > 2.0 {
 		out.TargetError = 0.2
+	} else if out.TargetError < 0.05 {
+		out.TargetError = 0.05
 	}
 	if out.Iterations < 0 {
 		out.Iterations = 0
@@ -425,7 +462,7 @@ func GenerateProfilesetSimc(
 
 func writeHeader(b *strings.Builder, char wowthing.CharacterProfile) {
 	classSlug := sanitizeSimcToken(wowthing.NormalizeSimcClassSlug(char.ClassSlug))
-	if classSlug == "" {
+	if !allowedSimcClasses[classSlug] {
 		classSlug = "warrior"
 	}
 	raceSlug := sanitizeSimcToken(wowthing.NormalizeSimcRaceSlug(char.RaceSlug))
@@ -436,16 +473,16 @@ func writeHeader(b *strings.Builder, char wowthing.CharacterProfile) {
 	if specSlug == "" {
 		specSlug = "arms"
 	}
-	region := sanitizeSimcToken(char.Region)
-	if region == "" {
+	region := strings.ToLower(sanitizeSimcToken(char.Region))
+	if !allowedSimcRegions[region] {
 		region = "us"
 	}
 	server := sanitizeSimcToken(char.RealmSlug)
 	if server == "" {
 		server = "illidan"
 	}
-	role := sanitizeSimcToken(char.Role)
-	if role == "" {
+	role := strings.ToLower(sanitizeSimcToken(char.Role))
+	if !allowedSimcRoles[role] {
 		role = "attack"
 	}
 	level := char.Level
@@ -472,8 +509,8 @@ func writeHeader(b *strings.Builder, char wowthing.CharacterProfile) {
 		if char.FallbackHeroTalents != "" {
 			b.WriteString(fmt.Sprintf("hero_talents=%s\n", sanitizeTalentEntries(char.FallbackHeroTalents)))
 		}
-	} else if char.TalentLoadoutCode != "" {
-		b.WriteString(fmt.Sprintf("talents=%s\n", sanitizeSimcToken(char.TalentLoadoutCode)))
+	} else if code := sanitizeTalentCode(char.TalentLoadoutCode); code != "" {
+		b.WriteString(fmt.Sprintf("talents=%s\n", code))
 	}
 }
 
@@ -577,14 +614,25 @@ func joinInts(in []int, sep string) string {
 }
 
 func sanitizeComment(s string) string {
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	return strings.TrimSpace(s)
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\r' || r == '\n' {
+			b.WriteByte(' ')
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func sanitizeQuotedName(s string) string {
 	s = sanitizeComment(s)
 	s = strings.ReplaceAll(s, "\"", "")
+	s = strings.ReplaceAll(s, "\\", "")
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return "Character"
 	}
@@ -595,8 +643,22 @@ func sanitizeSimcToken(s string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(s) {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
-			(r >= '0' && r <= '9') || r == '_' || r == '-' || r == '+' || r == '/' || r == '=' {
+			(r >= '0' && r <= '9') || r == '_' || r == '-' {
 			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func sanitizeTalentCode(s string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '+' || r == '/' || r == '=' || r == '_' || r == '-' {
+			b.WriteRune(r)
+			if b.Len() >= 512 {
+				break
+			}
 		}
 	}
 	return b.String()

@@ -149,14 +149,17 @@ func (r *Runner) RunOptimization(
 				return nil, err
 			}
 			warnings = append(warnings, screenRes.Warnings...)
-			// Exclude any single-slot variants that caused simc to segfault during Stage 0 so Stage 1+ never hits them again!
+			// Exclude any single-slot variants that caused simc to segfault during Stage 0 so Stage 1+ never hits them again.
+			// Clone ExcludedInstanceIDs first so we never mutate the caller's map.
 			if len(screenRes.CrashingInstanceIDs) > 0 {
-				if opts.ExcludedInstanceIDs == nil {
-					opts.ExcludedInstanceIDs = make(map[string]bool)
+				clonedExcluded := make(map[string]bool, len(opts.ExcludedInstanceIDs)+len(screenRes.CrashingInstanceIDs))
+				for instID, v := range opts.ExcludedInstanceIDs {
+					clonedExcluded[instID] = v
 				}
 				for instID := range screenRes.CrashingInstanceIDs {
-					opts.ExcludedInstanceIDs[instID] = true
+					clonedExcluded[instID] = true
 				}
+				opts.ExcludedInstanceIDs = clonedExcluded
 			}
 			variantDPS = make(map[string]float64, len(candToVariant)+len(stage0Char.EquippedItems)+1)
 			baselineWeapons := make(map[int]upgrades.UpgradedItem, 2)
@@ -270,8 +273,8 @@ func (r *Runner) RunOptimization(
 
 	for _, cand := range stageCandidates {
 		dps, ok := finalRes.ProfilesetDPS[cand.ID]
-		if !ok {
-			dps = finalRes.BaselineDPS
+		if !ok || dps <= 0 {
+			continue
 		}
 		delta := dps - finalRes.BaselineDPS
 		deltaPct := 0.0
@@ -510,6 +513,9 @@ func (r *Runner) bisectFailingBatch(
 }
 
 func (r *Runner) diagnoseBaselineSegfault(ctx context.Context, char wowthing.CharacterProfile, settings SimSettings) string {
+	if ctx.Err() != nil {
+		return ""
+	}
 	// Test clearing talents first.
 	noTalents := char
 	noTalents.TalentLoadoutCode = ""
@@ -518,9 +524,14 @@ func (r *Runner) diagnoseBaselineSegfault(ctx context.Context, char wowthing.Cha
 	noTalents.FallbackHeroTalents = ""
 	if _, err := r.runSimcBatchWithThreads(ctx, noTalents, settings, nil, 0, 1, 1); err == nil {
 		return fmt.Sprintf("triggered by character talents (source=%s); try syncing fresh talents from WoW Armory", char.TalentSource)
+	} else if ctx.Err() != nil {
+		return ""
 	}
 	// Test removing each equipped item individually to pinpoint a buggy item/trinket in simc.
 	for _, slot := range equippedSlotOrder {
+		if ctx.Err() != nil {
+			return ""
+		}
 		it, ok := char.EquippedItems[slot]
 		if !ok || slot == wowthing.SlotMainHand {
 			continue
@@ -580,7 +591,7 @@ func isSegfaultError(err error) bool {
 		return false
 	}
 	lower := strings.ToLower(err.Error())
-	return strings.Contains(lower, "segmentation fault") || strings.Contains(lower, "signal: killed") || strings.Contains(lower, "sigsegv")
+	return strings.Contains(lower, "segmentation fault") || strings.Contains(lower, "sigsegv") || strings.Contains(lower, "exit status 139")
 }
 
 func isRecoverableSimcInitError(err error) bool {
@@ -670,6 +681,9 @@ func (r *Runner) runSimcBatchWithThreads(
 		return nil, fmt.Errorf("simulation timed out after %s", timeout)
 
 	case err := <-waitDone:
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, context.Canceled
+		}
 		if err != nil {
 			diag := strings.TrimSpace(stderrBuf.String())
 			if diag == "" {

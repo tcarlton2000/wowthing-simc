@@ -7,10 +7,50 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var realmSlugRe = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// ValidateRegion enforces Blizzard's supported retail WoW API regions to prevent SSRF / host injection.
+func ValidateRegion(region string) (string, error) {
+	reg := strings.ToLower(strings.TrimSpace(region))
+	switch reg {
+	case "us", "eu", "kr", "tw":
+		return reg, nil
+	default:
+		return "", fmt.Errorf("invalid WoW region %q: must be us, eu, kr, or tw", region)
+	}
+}
+
+// ValidateRealmSlug enforces a strict lowercase slug to prevent URL path traversal.
+func ValidateRealmSlug(slug string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(slug))
+	if !realmSlugRe.MatchString(s) {
+		return "", fmt.Errorf("invalid realm slug %q", slug)
+	}
+	return s, nil
+}
+
+// ValidateCharacterName rejects path separators, traversal sequences, URL delimiters, and control chars.
+func ValidateCharacterName(name string) (string, error) {
+	n := strings.TrimSpace(name)
+	if n == "" || len(n) > 64 {
+		return "", fmt.Errorf("invalid character name")
+	}
+	if strings.Contains(n, "..") {
+		return "", fmt.Errorf("invalid character name")
+	}
+	for _, r := range n {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '?' || r == '#' || r == '%' {
+			return "", fmt.Errorf("invalid character name")
+		}
+	}
+	return n, nil
+}
 
 // TalentResolver fetches character talent loadout strings directly from Blizzard WoW Armory API
 // (when BNET_CLIENT_ID/BNET_CLIENT_SECRET are configured) and falls back to Raider.IO.
@@ -29,8 +69,18 @@ type TalentResolver struct {
 
 // NewTalentResolver creates a talent resolver supporting Blizzard WoW Armory and Raider.IO.
 func NewTalentResolver(httpClient *http.Client, raiderIOBaseURL, bnetClientID, bnetClientSecret string) *TalentResolver {
+	client := &http.Client{Timeout: 30 * time.Second}
+	if httpClient != nil {
+		copied := *httpClient
+		client = &copied
+	}
+	if client.CheckRedirect == nil {
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return fmt.Errorf("redirects are not allowed for Armory/Raider.IO API requests")
+		}
+	}
 	return &TalentResolver{
-		httpClient:       httpClient,
+		httpClient:       client,
 		raiderIOBaseURL:  strings.TrimRight(raiderIOBaseURL, "/"),
 		bnetClientID:     strings.TrimSpace(bnetClientID),
 		bnetClientSecret: strings.TrimSpace(bnetClientSecret),
@@ -87,11 +137,23 @@ type raiderIOProfileResponse struct {
 }
 
 func (r *TalentResolver) fetchRaiderIO(ctx context.Context, region, realmSlug, charName string) (string, error) {
+	reg, err := ValidateRegion(region)
+	if err != nil {
+		return "", err
+	}
+	realm, err := ValidateRealmSlug(realmSlug)
+	if err != nil {
+		return "", err
+	}
+	name, err := ValidateCharacterName(charName)
+	if err != nil {
+		return "", err
+	}
 	u := fmt.Sprintf("%s/api/v1/characters/profile?region=%s&realm=%s&name=%s&fields=talents",
 		r.raiderIOBaseURL,
-		url.QueryEscape(strings.ToLower(region)),
-		url.QueryEscape(strings.ToLower(realmSlug)),
-		url.QueryEscape(charName),
+		url.QueryEscape(reg),
+		url.QueryEscape(realm),
+		url.QueryEscape(name),
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -153,20 +215,31 @@ func (r *TalentResolver) FetchBattleNetSpecs(ctx context.Context, region, realmS
 	if region == "" || realmSlug == "" || charName == "" {
 		return 0, nil, fmt.Errorf("missing region, realm, or character name for Armory lookup")
 	}
+	reg, err := ValidateRegion(region)
+	if err != nil {
+		return 0, nil, err
+	}
+	realm, err := ValidateRealmSlug(realmSlug)
+	if err != nil {
+		return 0, nil, err
+	}
+	name, err := ValidateCharacterName(charName)
+	if err != nil {
+		return 0, nil, err
+	}
 
 	token, err := r.getBnetToken(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
-	reg := strings.ToLower(region)
 	apiBase := r.bnetAPIBaseURL
 	if apiBase == "" {
 		apiBase = fmt.Sprintf("https://%s.api.blizzard.com", reg)
 	}
 	endpoint := fmt.Sprintf("%s/profile/wow/character/%s/%s/specializations?namespace=profile-%s&locale=en_US",
 		strings.TrimRight(apiBase, "/"),
-		url.PathEscape(strings.ToLower(realmSlug)),
-		url.PathEscape(strings.ToLower(charName)),
+		url.PathEscape(realm),
+		url.PathEscape(strings.ToLower(name)),
 		reg,
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -312,7 +385,7 @@ func (r *TalentResolver) getBnetToken(ctx context.Context) (string, error) {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&tokResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tokResp); err != nil {
 		return "", err
 	}
 	if tokResp.AccessToken == "" {

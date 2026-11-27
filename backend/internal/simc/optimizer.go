@@ -234,7 +234,10 @@ func Stage0ReferenceCharacter(char wowthing.CharacterProfile, rules upgrades.Sea
 	}
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
 	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
-	combos := buildWeaponCombinations(cleanWeapons, char, nil, 12)
+	combos := buildWeaponCombinations(
+		cleanWeapons, char, nil, 12,
+		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
+	)
 	if len(combos) == 0 {
 		return char
 	}
@@ -386,7 +389,10 @@ func BuildSingleSlotScreenCandidates(
 		baseWeaponMap[wowthing.SlotOffHand] = oh
 	}
 	baseWeaponKey := WeaponComboKey(baseWeaponMap)
-	for _, wCombo := range buildWeaponCombinations(cleanWeapons, char, nil, 24) {
+	for _, wCombo := range buildWeaponCombinations(
+		cleanWeapons, char, nil, 24,
+		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
+	) {
 		wk := WeaponComboKey(wCombo)
 		if wk == baseWeaponKey || seenVariant[wk] {
 			continue
@@ -558,10 +564,13 @@ func GenerateLegalLoadoutsWithScores(
 	// collapse dominated duplicate copies of Unique-Equipped rings like multiple Preyhunter's Bands)
 	eqR1 := char.EquippedItems[wowthing.SlotRing1]
 	eqR2 := char.EquippedItems[wowthing.SlotRing2]
+	pinR1 := opts.PinnedBySlot[wowthing.SlotRing1]
+	pinR2 := opts.PinnedBySlot[wowthing.SlotRing2]
 	ringPool := pruneRingVariants(variantsByInvType[wowthing.InvFinger], eqR1, eqR2)
-	ringPool = applyPairPoolCap(ringPool, eqR1, eqR2, opts.Mode, 4, variantDPS)
-	if ringPairs := buildUnorderedPairs(
-		wowthing.SlotRing1, wowthing.SlotRing2, ringPool, eqR1, eqR2,
+	ringPool = applyPairPoolCap(ringPool, eqR1, eqR2, pinR1, pinR2, opts.Mode, 4, variantDPS)
+	if ringPairs := filterPinnedPairs(
+		buildUnorderedPairs(wowthing.SlotRing1, wowthing.SlotRing2, ringPool, eqR1, eqR2),
+		wowthing.SlotRing1, wowthing.SlotRing2, pinR1, pinR2,
 	); len(ringPairs) > 0 {
 		choices := make([]slotChoice, 0, len(ringPairs))
 		for _, p := range ringPairs {
@@ -571,12 +580,15 @@ func GenerateLegalLoadoutsWithScores(
 	}
 
 	// Trinkets (unordered pairs; align slots with currently equipped trinkets to avoid phantom swaps)
+	eqT1 := char.EquippedItems[wowthing.SlotTrinket1]
+	eqT2 := char.EquippedItems[wowthing.SlotTrinket2]
+	pinT1 := opts.PinnedBySlot[wowthing.SlotTrinket1]
+	pinT2 := opts.PinnedBySlot[wowthing.SlotTrinket2]
 	trinketPool := pruneDominatedVariants(variantsByInvType[wowthing.InvTrinket], true)
-	trinketPool = applyPairPoolCap(trinketPool,
-		char.EquippedItems[wowthing.SlotTrinket1], char.EquippedItems[wowthing.SlotTrinket2], opts.Mode, 4, variantDPS)
-	if trinketPairs := buildUnorderedPairs(
-		wowthing.SlotTrinket1, wowthing.SlotTrinket2, trinketPool,
-		char.EquippedItems[wowthing.SlotTrinket1], char.EquippedItems[wowthing.SlotTrinket2],
+	trinketPool = applyPairPoolCap(trinketPool, eqT1, eqT2, pinT1, pinT2, opts.Mode, 4, variantDPS)
+	if trinketPairs := filterPinnedPairs(
+		buildUnorderedPairs(wowthing.SlotTrinket1, wowthing.SlotTrinket2, trinketPool, eqT1, eqT2),
+		wowthing.SlotTrinket1, wowthing.SlotTrinket2, pinT1, pinT2,
 	); len(trinketPairs) > 0 {
 		choices := make([]slotChoice, 0, len(trinketPairs))
 		for _, p := range trinketPairs {
@@ -589,7 +601,10 @@ func GenerateLegalLoadoutsWithScores(
 	// via WeaponComboKey so 1H+1H/MH+OH pairs NEVER double-count vs 2H weapons!)
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
 	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
-	if wChoices := buildWeaponCombinations(cleanWeapons, char, variantDPS, 12); len(wChoices) > 0 {
+	if wChoices := buildWeaponCombinations(
+		cleanWeapons, char, variantDPS, 12,
+		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
+	); len(wChoices) > 0 {
 		choices := make([]slotChoice, 0, len(wChoices))
 		for _, p := range wChoices {
 			choices = append(choices, slotChoice{
@@ -1009,11 +1024,11 @@ func applyPinAndCap(
 		if pool[i].CrestCost != pool[j].CrestCost {
 			return pool[i].CrestCost < pool[j].CrestCost
 		}
-		// Prefer un-catalyzed on exact ties.
+		// Prefer un-catalyzed on exact ties, then deterministic variant key ordering.
 		if pool[i].Catalyzed != pool[j].Catalyzed {
 			return !pool[i].Catalyzed
 		}
-		return false
+		return VariantKey(pool[i]) < VariantKey(pool[j])
 	})
 
 	if len(pool) <= maxPerSlot {
@@ -1105,6 +1120,7 @@ func applyPinAndCap(
 func applyPairPoolCap(
 	pool []upgrades.UpgradedItem,
 	eq1, eq2 wowthing.GearItem,
+	pin1, pin2 string,
 	mode upgrades.Mode,
 	maxPool int,
 	variantDPS map[string]float64,
@@ -1130,14 +1146,17 @@ func applyPairPoolCap(
 		if pool[i].TargetItemLvl != pool[j].TargetItemLvl {
 			return pool[i].TargetItemLvl > pool[j].TargetItemLvl
 		}
-		return pool[i].CrestCost < pool[j].CrestCost
+		if pool[i].CrestCost != pool[j].CrestCost {
+			return pool[i].CrestCost < pool[j].CrestCost
+		}
+		return VariantKey(pool[i]) < VariantKey(pool[j])
 	})
 	if len(pool) <= maxPool {
 		return pool
 	}
 	out := append([]upgrades.UpgradedItem(nil), pool[:maxPool]...)
 	cutoffIlvl := out[len(out)-1].TargetItemLvl
-	seenInst := make(map[string]bool, len(out)+2)
+	seenInst := make(map[string]bool, len(out)+4)
 	for _, u := range out {
 		seenInst[u.BaseItem.InstanceID] = true
 	}
@@ -1160,9 +1179,47 @@ func applyPairPoolCap(
 			}
 		}
 	}
+	ensureInst(pin1)
+	ensureInst(pin2)
 	ensureInst(eq1.InstanceID)
 	ensureInst(eq2.InstanceID)
 	return out
+}
+
+func filterPinnedPairs(
+	pairs []map[int]upgrades.UpgradedItem,
+	slot1, slot2 int,
+	pin1, pin2 string,
+) []map[int]upgrades.UpgradedItem {
+	if (pin1 == "" && pin2 == "") || len(pairs) == 0 {
+		return pairs
+	}
+	var filtered []map[int]upgrades.UpgradedItem
+	for _, p := range pairs {
+		u1, has1 := p[slot1]
+		u2, has2 := p[slot2]
+		id1, id2 := "", ""
+		if has1 {
+			id1 = u1.BaseItem.InstanceID
+		}
+		if has2 {
+			id2 = u2.BaseItem.InstanceID
+		}
+		matchDirect := (pin1 == "" || id1 == pin1) && (pin2 == "" || id2 == pin2)
+		matchSwapped := has1 && has2 && (pin1 == "" || id2 == pin1) && (pin2 == "" || id1 == pin2)
+		if matchDirect {
+			filtered = append(filtered, p)
+		} else if matchSwapped {
+			filtered = append(filtered, map[int]upgrades.UpgradedItem{
+				slot1: u2,
+				slot2: u1,
+			})
+		}
+	}
+	if len(filtered) == 0 {
+		return pairs
+	}
+	return filtered
 }
 
 func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem) []map[int]upgrades.UpgradedItem {
@@ -1204,10 +1261,29 @@ func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem, eq1, eq
 			})
 		}
 	}
+	// If all variants in pool share the same physical instance (or same unique-equipped ItemID),
+	// preserve them as single-slot assignments rather than dropping the slot completely.
+	if len(pairs) == 0 {
+		singles := make([]map[int]upgrades.UpgradedItem, 0, len(pool))
+		for _, u := range pool {
+			targetSlot := slot1
+			if eq2.InstanceID != "" && u.BaseItem.InstanceID == eq2.InstanceID && eq1.InstanceID != eq2.InstanceID {
+				targetSlot = slot2
+			}
+			singles = append(singles, map[int]upgrades.UpgradedItem{targetSlot: u})
+		}
+		return singles
+	}
 	return pairs
 }
 
-func buildWeaponCombinations(pool []upgrades.UpgradedItem, char wowthing.CharacterProfile, variantDPS map[string]float64, maxCombos int) []map[int]upgrades.UpgradedItem {
+func buildWeaponCombinations(
+	pool []upgrades.UpgradedItem,
+	char wowthing.CharacterProfile,
+	variantDPS map[string]float64,
+	maxCombos int,
+	pinMH, pinOH string,
+) []map[int]upgrades.UpgradedItem {
 	if len(pool) == 0 {
 		return nil
 	}
@@ -1227,6 +1303,19 @@ func buildWeaponCombinations(pool []upgrades.UpgradedItem, char wowthing.Charact
 	if len(combos) == 0 {
 		// Fallback if the character owns zero on-spec weapons (e.g., logged out in off-spec gear with main weapons in bank).
 		combos = enumerateWeaponPairs(pool, char.ActiveSpecID)
+	}
+	if (pinMH != "" || pinOH != "") && len(combos) > 0 {
+		var pinned []map[int]upgrades.UpgradedItem
+		for _, c := range combos {
+			mhID := c[wowthing.SlotMainHand].BaseItem.InstanceID
+			ohID := c[wowthing.SlotOffHand].BaseItem.InstanceID
+			if (pinMH == "" || mhID == pinMH) && (pinOH == "" || ohID == pinOH) {
+				pinned = append(pinned, c)
+			}
+		}
+		if len(pinned) > 0 {
+			combos = pinned
+		}
 	}
 
 	// Cap weapon combinations if huge, preserving currently equipped weapons.
@@ -1293,11 +1382,14 @@ func enumerateWeaponPairs(pool []upgrades.UpgradedItem, specID int) []map[int]up
 		})
 	}
 
-	// 2. Fury Warrior Titan's Grip: Dual-wield two 2H weapons
+	// 2. Fury Warrior Titan's Grip: Dual-wield two 2H weapons (ordered MH/OH so higher-ilvl/differently-enchanted MH is evaluated).
 	if rules.DualWield2H {
 		for i := 0; i < len(twoHand); i++ {
-			for j := i + 1; j < len(twoHand); j++ {
-				if twoHand[i].BaseItem.InstanceID == twoHand[j].BaseItem.InstanceID {
+			for j := 0; j < len(twoHand); j++ {
+				if i == j || twoHand[i].BaseItem.InstanceID == twoHand[j].BaseItem.InstanceID {
+					continue
+				}
+				if twoHand[i].BaseItem.ItemID == twoHand[j].BaseItem.ItemID && twoHand[i].BaseItem.Unique == 1 {
 					continue
 				}
 				combos = append(combos, map[int]upgrades.UpgradedItem{
@@ -1511,6 +1603,9 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 		stage1 = append(stage1, u)
 	}
 	stage1 = append(stage1, crestVariants...)
+	sort.Slice(stage1, func(i, j int) bool {
+		return VariantKey(stage1[i]) < VariantKey(stage1[j])
+	})
 
 	if !deduplicateByItemID {
 		return stage1

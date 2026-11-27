@@ -73,23 +73,36 @@ func main() {
 		Addr:              cfg.ListenAddr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
+	errCh := make(chan error, 1)
 	go func() {
 		log.Printf("wowthing-simc server listening on %s (db=%s, simc=%s, static=%s)",
 			cfg.ListenAddr, cfg.DBPath, cfg.SimcBin, cfg.StaticDir)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("http server error: %v", err)
+			errCh <- err
 		}
 	}()
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
+	select {
+	case err := <-errCh:
+		log.Printf("http server error: %v", err)
+		return
+	case <-sigCh:
+	}
 
 	log.Println("shutting down gracefully...")
-	srv.Shutdown()
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutCancel()
-	_ = httpServer.Shutdown(shutCtx)
+	if err := httpServer.Shutdown(shutCtx); err != nil {
+		log.Printf("http server shutdown warning: %v", err)
+	}
+	if err := srv.Shutdown(shutCtx); err != nil {
+		log.Printf("simulation job shutdown warning: %v", err)
+	}
 }

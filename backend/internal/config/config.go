@@ -36,7 +36,7 @@ func Load() Config {
 	}
 
 	return Config{
-		ListenAddr:       envString("LISTEN_ADDR", "0.0.0.0:8080"),
+		ListenAddr:       envString("LISTEN_ADDR", "127.0.0.1:8080"),
 		DBPath:           envString("DB_PATH", "./data/wowthing-simc.db"),
 		StaticDir:        envString("STATIC_DIR", ""),
 		SimcBin:          envString("SIMC_BIN", "simc"),

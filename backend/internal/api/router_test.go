@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -54,8 +55,10 @@ func setupTestAPI(t *testing.T, simcScript string) (*httptest.Server, *db.Store,
 	ts := httptest.NewServer(srv.Handler())
 
 	cleanup := func() {
-		srv.Shutdown()
 		ts.Close()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
 		wtMock.Close()
 		rioMock.Close()
 		_ = store.Close()
@@ -191,5 +194,99 @@ exit 0
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for sim job to complete")
+}
+
+func TestAPI_SecurityGuardsAndCancelledJobImmutability(t *testing.T) {
+	script := `#!/bin/sh
+echo "SimulationCraft 1200-01"
+exit 0
+`
+	ts, store, cleanup := setupTestAPI(t, script)
+	defer cleanup()
+
+	// 1. CORS origin prefix bypass must not receive ACAO and must be blocked on POST.
+	for _, badOrigin := range []string{"http://localhost:80.evil.com", "http://127.0.0.1:80@evil.com", "https://evil.example"} {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/wowthing/user", strings.NewReader(`{"username":"validuser"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", badOrigin)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST with bad origin %s failed: %v", badOrigin, err)
+		}
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for Origin %s, got %d", badOrigin, resp.StatusCode)
+		}
+		if acao := resp.Header.Get("Access-Control-Allow-Origin"); acao != "" {
+			t.Fatalf("expected empty ACAO for %s, got %q", badOrigin, acao)
+		}
+		_ = resp.Body.Close()
+	}
+
+	// 2. Cross-site Sec-Fetch-Site POST is blocked with 403; text/plain POST is blocked with 415.
+	csrfReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/wowthing/user", strings.NewReader(`{"username":"validuser"}`))
+	csrfReq.Header.Set("Content-Type", "application/json")
+	csrfReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	csrfResp, err := http.DefaultClient.Do(csrfReq)
+	if err != nil || csrfResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %v err=%v", csrfResp, err)
+	}
+	_ = csrfResp.Body.Close()
+
+	plainResp, err := http.Post(ts.URL+"/api/wowthing/user", "text/plain", strings.NewReader(`{"username":"validuser"}`))
+	if err != nil || plainResp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain POST, got %v err=%v", plainResp, err)
+	}
+	_ = plainResp.Body.Close()
+
+	// 3. SSRF region injection and SimC classSlug directive injection are rejected with 400.
+	for _, payload := range []string{
+		`{"character":{"name":"Arthas","region":"attacker.example?","realmSlug":"illidan","classSlug":"warrior"}}`,
+		`{"character":{"name":"Arthas","region":"us","realmSlug":"../evil","classSlug":"warrior"}}`,
+		`{"character":{"name":"/proc/self/environ","region":"us","realmSlug":"illidan","classSlug":"input"}}`,
+	} {
+		resp, err := http.Post(ts.URL+"/api/character/prepare", "application/json", strings.NewReader(payload))
+		if err != nil || resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for malicious payload %s, got %v err=%v", payload, resp, err)
+		}
+		if resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("X-Frame-Options") != "DENY" {
+			t.Fatalf("expected security headers on response, got %+v", resp.Header)
+		}
+		_ = resp.Body.Close()
+	}
+
+	// 4. SPA handler never leaks files or file-existence outside staticDir.
+	staticDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<html>spa</html>"), 0o600)
+	recExist := httptest.NewRecorder()
+	spaFileHandler(staticDir).ServeHTTP(recExist, httptest.NewRequest(http.MethodGet, "/../../etc/passwd", nil))
+	recMissing := httptest.NewRecorder()
+	spaFileHandler(staticDir).ServeHTTP(recMissing, httptest.NewRequest(http.MethodGet, "/../../etc/nonexistent-wowthing-probe", nil))
+	if strings.Contains(recExist.Body.String(), "root:") {
+		t.Fatalf("SPA handler leaked /etc/passwd!")
+	}
+	if recExist.Code != recMissing.Code || recExist.Body.String() != recMissing.Body.String() {
+		t.Fatalf("SPA handler revealed external file existence: exist=(%d,%q) missing=(%d,%q)",
+			recExist.Code, recExist.Body.String(), recMissing.Code, recMissing.Body.String())
+	}
+
+	// 5. Cancelled SQLite job cannot be overwritten by late progress/complete/fail updates.
+	ctx := context.Background()
+	job := db.SimJob{
+		ID: "cancel-race-1", CharacterName: "Arthas", RealmSlug: "illidan", Region: "us",
+		SpecName: "Arms", UpgradeMode: "existing", Status: db.JobStatusRunning, Stage: "running",
+	}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	if err := store.FailJob(ctx, job.ID, db.JobStatusCancelled, "cancelled by user"); err != nil {
+		t.Fatalf("FailJob(cancelled): %v", err)
+	}
+	_ = store.UpdateJobProgress(ctx, job.ID, db.JobStatusRunning, "late stage", 50, 10)
+	_ = store.FailJob(ctx, job.ID, db.JobStatusFailed, "late exit error")
+	_ = store.CompleteJob(ctx, job.ID, `{"baselineDps":1}`, 10)
+	got, err := store.GetJob(ctx, job.ID)
+	if err != nil || got == nil || got.Status != db.JobStatusCancelled {
+		t.Fatalf("expected cancelled job to remain immutable, got %+v err=%v", got, err)
+	}
 }
 

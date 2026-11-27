@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,6 +35,7 @@ type Server struct {
 
 	mu         sync.Mutex
 	activeJobs map[string]context.CancelFunc
+	wg         sync.WaitGroup
 }
 
 // NewServer creates an API server instance.
@@ -65,13 +69,26 @@ func (s *Server) Handler() http.Handler {
 	return withCORS(mux)
 }
 
-// Shutdown cancels all running simulation jobs cleanly.
-func (s *Server) Shutdown() {
+// Shutdown cancels all running simulation jobs cleanly and waits for goroutines to finish teardown.
+func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for id, cancel := range s.activeJobs {
 		cancel()
 		delete(s.activeJobs, id)
+	}
+	s.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -81,9 +98,17 @@ type apiError struct {
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("writeJSON marshal error: %v", err)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"code":"INTERNAL_ERROR","message":"failed to encode response"}}`))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_, _ = w.Write(encoded)
 }
 
 func writeError(w http.ResponseWriter, status int, code, msg string) {
@@ -134,8 +159,7 @@ func (s *Server) handleFetchUser(w http.ResponseWriter, r *http.Request) {
 		Username      string `json:"username"`
 		SessionCookie string `json:"sessionCookie"`
 	}
-	if err := decodeJSONBody(r, &req, 1<<20); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+	if !decodeJSONOrWriteError(w, r, &req, 1<<20) {
 		return
 	}
 
@@ -165,12 +189,11 @@ func (s *Server) handlePrepareCharacter(w http.ResponseWriter, r *http.Request) 
 		Character      wowthing.CharacterProfile `json:"character"`
 		SelectedSpecID int                       `json:"selectedSpecId,omitempty"`
 	}
-	if err := decodeJSONBody(r, &req, 4<<20); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+	if !decodeJSONOrWriteError(w, r, &req, 4<<20) {
 		return
 	}
-	if strings.TrimSpace(req.Character.Name) == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_CHARACTER", "character name is required")
+	if err := validateCharacterRequest(req.Character); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_CHARACTER", err.Error())
 		return
 	}
 
@@ -268,12 +291,11 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 		PinnedBySlot        map[int]string            `json:"pinnedBySlot"`
 		MaxCombinations     int                       `json:"maxCombinations"`
 	}
-	if err := decodeJSONBody(r, &req, 4<<20); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+	if !decodeJSONOrWriteError(w, r, &req, 4<<20) {
 		return
 	}
-	if strings.TrimSpace(req.Character.Name) == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_CHARACTER", "character name is required")
+	if err := validateCharacterRequest(req.Character); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_CHARACTER", err.Error())
 		return
 	}
 	if len(req.Character.EquippedItems) == 0 {
@@ -339,6 +361,7 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 
 	catalystOpts := req.Catalyst.Sanitize()
 
+	s.wg.Add(1)
 	go s.executeSimJob(jobCtx, jobID, req.Character, settings, simc.OptimizeOptions{
 		Mode:                req.Mode,
 		MaxCombinations:     maxCombos,
@@ -357,6 +380,7 @@ func (s *Server) executeSimJob(
 	settings simc.SimSettings,
 	opts simc.OptimizeOptions,
 ) {
+	defer s.wg.Done()
 	defer func() {
 		s.mu.Lock()
 		if cancel, ok := s.activeJobs[jobID]; ok {
@@ -367,21 +391,36 @@ func (s *Server) executeSimJob(
 	}()
 
 	bgCtx := context.Background()
+	if ctx.Err() != nil {
+		_ = s.store.FailJob(bgCtx, jobID, db.JobStatusCancelled, "cancelled by user")
+		return
+	}
 	_ = s.store.UpdateJobProgress(bgCtx, jobID, db.JobStatusRunning, "preparing character", 2, 0)
 
 	// Ensure talents are resolved and compatible with bundled SimulationCraft before running.
 	s.ensureValidTalents(ctx, &char)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		_ = s.store.FailJob(bgCtx, jobID, db.JobStatusCancelled, "cancelled by user")
+		return
+	}
 
 	res, err := s.runner.RunOptimization(ctx, char, s.rules, settings, opts, func(stage string, pct, totalCombos int) {
+		if ctx.Err() != nil {
+			return
+		}
 		_ = s.store.UpdateJobProgress(bgCtx, jobID, db.JobStatusRunning, stage, pct, totalCombos)
 	})
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			_ = s.store.FailJob(bgCtx, jobID, db.JobStatusCancelled, "cancelled by user")
 			return
 		}
 		log.Printf("sim job %s failed: %v", jobID, err)
 		_ = s.store.FailJob(bgCtx, jobID, db.JobStatusFailed, err.Error())
+		return
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		_ = s.store.FailJob(bgCtx, jobID, db.JobStatusCancelled, "cancelled by user")
 		return
 	}
 
@@ -555,9 +594,58 @@ func (s *Server) ensureValidTalents(ctx context.Context, char *wowthing.Characte
 		fmt.Sprintf("Talent hash from wowthing.org is incompatible with current SimulationCraft (%v) and no raw talent nodes could be converted; falling back to SimulationCraft default spec talents. Log into the character in-game and re-sync WoWthing to update.", valErr))
 }
 
-func decodeJSONBody(r *http.Request, dst any, maxBytes int64) error {
+var errUnsupportedMediaType = errors.New("Content-Type must be application/json")
+
+func validateCharacterRequest(char wowthing.CharacterProfile) error {
+	if _, err := wowthing.ValidateCharacterName(char.Name); err != nil {
+		return fmt.Errorf("character name is invalid or missing")
+	}
+	if strings.TrimSpace(char.Region) != "" {
+		if _, err := wowthing.ValidateRegion(char.Region); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(char.RealmSlug) != "" {
+		if _, err := wowthing.ValidateRealmSlug(char.RealmSlug); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(char.ClassSlug) != "" && !simc.IsValidClassSlug(char.ClassSlug) {
+		return fmt.Errorf("unsupported WoW class %q", char.ClassSlug)
+	}
+	if len(char.BagItems) > 300 {
+		return fmt.Errorf("too many bag items (%d > 300)", len(char.BagItems))
+	}
+	return nil
+}
+
+func decodeJSONOrWriteError(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) bool {
+	err := decodeJSONBody(w, r, dst, maxBytes)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, errUnsupportedMediaType) {
+		writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", err.Error())
+		return false
+	}
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds maximum allowed size")
+		return false
+	}
+	writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+	return false
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
 	defer r.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes))
+	ct := r.Header.Get("Content-Type")
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil || mediaType != "application/json" {
+		return errUnsupportedMediaType
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return fmt.Errorf("read request body: %w", err)
 	}
@@ -570,10 +658,38 @@ func decodeJSONBody(r *http.Request, dst any, maxBytes int64) error {
 	return nil
 }
 
+func isAllowedLocalDevOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	host := u.Hostname()
+	return host == "localhost" || host == "127.0.0.1"
+}
+
+func isSameOrigin(origin, reqHost string) bool {
+	if reqHost == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, reqHost)
+}
+
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Security headers on every response.
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
+		w.Header().Add("Vary", "Origin")
+
 		origin := r.Header.Get("Origin")
-		if strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:") {
+		allowedDevOrigin := origin != "" && isAllowedLocalDevOrigin(origin)
+		if allowedDevOrigin {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
@@ -581,6 +697,17 @@ func withCORS(next http.Handler) http.Handler {
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		// CSRF guard on mutating requests: reject cross-site browser requests even when bound to 127.0.0.1.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+				writeError(w, http.StatusForbidden, "CSRF_FORBIDDEN", "cross-site requests are not allowed")
+				return
+			}
+			if origin != "" && !allowedDevOrigin && !isSameOrigin(origin, r.Host) {
+				writeError(w, http.StatusForbidden, "ORIGIN_FORBIDDEN", "origin is not allowed")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -593,11 +720,13 @@ func spaFileHandler(staticDir string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		cleanPath := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
-		fullPath := filepath.Join(staticDir, cleanPath)
-		if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
-			fs.ServeHTTP(w, r)
-			return
+		rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if rel != "" && filepath.IsLocal(rel) {
+			fullPath := filepath.Join(staticDir, filepath.FromSlash(rel))
+			if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
+				fs.ServeHTTP(w, r)
+				return
+			}
 		}
 		http.ServeFile(w, r, filepath.Join(staticDir, "index.html"))
 	})

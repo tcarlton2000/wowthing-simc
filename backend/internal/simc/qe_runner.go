@@ -58,6 +58,9 @@ func (r *Runner) CheckQEVersion(ctx context.Context) (string, error) {
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", context.Canceled
+		}
 		return "", fmt.Errorf("qe-runner probe failed: %w (%s)", err, text)
 	}
 	return text, nil
@@ -331,6 +334,9 @@ func (r *Runner) execQERunner(ctx context.Context, payload qeRunnerRequest) (*qe
 		return nil, fmt.Errorf("QE Live healing optimization timed out after %s", timeout)
 
 	case err := <-waitDone:
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, context.Canceled
+		}
 		if err != nil {
 			diag := strings.TrimSpace(stderrBuf.String())
 			if len(diag) > 1000 {

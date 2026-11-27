@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,7 +87,7 @@ func (s *Store) GetMetadata(ctx context.Context, key string) (*CachedMetadata, e
 	var m CachedMetadata
 	var updatedUnix int64
 	if err := row.Scan(&m.CacheKey, &m.Hash, &m.Payload, &updatedUnix); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("get metadata %q: %w", key, err)
@@ -118,7 +119,7 @@ func (s *Store) GetUpgradeRulesJSON(ctx context.Context, seasonKey string) (stri
 		`SELECT rules_json FROM upgrade_rules WHERE season_key = ?`, seasonKey)
 	var raw string
 	if err := row.Scan(&raw); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("get upgrade rules %q: %w", seasonKey, err)

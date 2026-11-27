@@ -3,34 +3,44 @@ import type { CharacterProfile, UserCharactersResponse } from '../types/api';
 
 const STORAGE_USERNAME_KEY = 'wowthing-simc.username';
 const STORAGE_COOKIE_KEY = 'wowthing-simc.sessionCookie';
-const STORAGE_REMEMBER_KEY = 'wowthing-simc.remember';
+const STORAGE_PERSIST_COOKIE_KEY = 'wowthing-simc.persistCookie';
 
-function readStorage(key: string): string {
+function readStorage(storage: Storage | undefined, key: string): string {
   try {
-    return window.localStorage.getItem(key) ?? '';
+    return storage?.getItem(key) ?? '';
   } catch {
     return '';
   }
 }
 
-function writeStorage(key: string, value: string): void {
+function writeStorage(storage: Storage | undefined, key: string, value: string): void {
   try {
+    if (!storage) return;
     if (value) {
-      window.localStorage.setItem(key, value);
+      storage.setItem(key, value);
     } else {
-      window.localStorage.removeItem(key);
+      storage.removeItem(key);
     }
   } catch {
     // Ignore storage errors (e.g. private browsing restrictions).
   }
 }
 
-function removeStorage(key: string): void {
+function removeStorage(storage: Storage | undefined, key: string): void {
   try {
-    window.localStorage.removeItem(key);
+    storage?.removeItem(key);
   } catch {
     // Ignore storage errors.
   }
+}
+
+function loadInitialCookie(): string {
+  const fromSession = readStorage(window.sessionStorage, STORAGE_COOKIE_KEY);
+  if (fromSession) return fromSession;
+  if (readStorage(window.localStorage, STORAGE_PERSIST_COOKIE_KEY) === '1') {
+    return readStorage(window.localStorage, STORAGE_COOKIE_KEY);
+  }
+  return '';
 }
 
 interface ProfileLoaderProps {
@@ -50,29 +60,36 @@ export function ProfileLoader({
   onFetchUser,
   onSelectCharacter,
 }: ProfileLoaderProps) {
-  const [remember, setRemember] = useState<boolean>(() => readStorage(STORAGE_REMEMBER_KEY) !== '0');
-  const [username, setUsername] = useState<string>(() => readStorage(STORAGE_USERNAME_KEY));
-  const [sessionCookie, setSessionCookie] = useState<string>(() => readStorage(STORAGE_COOKIE_KEY));
-  const [showPrivate, setShowPrivate] = useState<boolean>(() => Boolean(readStorage(STORAGE_COOKIE_KEY)));
+  const [persistCookie, setPersistCookie] = useState<boolean>(
+    () => readStorage(window.localStorage, STORAGE_PERSIST_COOKIE_KEY) === '1'
+  );
+  const [username, setUsername] = useState<string>(() => readStorage(window.localStorage, STORAGE_USERNAME_KEY));
+  const [sessionCookie, setSessionCookie] = useState<string>(() => loadInitialCookie());
+  const [showPrivate, setShowPrivate] = useState<boolean>(() => Boolean(loadInitialCookie()));
   const [filter, setFilter] = useState('');
 
   useEffect(() => {
-    writeStorage(STORAGE_REMEMBER_KEY, remember ? '1' : '0');
-    if (remember) {
-      writeStorage(STORAGE_USERNAME_KEY, username);
-      writeStorage(STORAGE_COOKIE_KEY, sessionCookie);
+    writeStorage(window.localStorage, STORAGE_USERNAME_KEY, username);
+    // Keep cookie in sessionStorage by default so page refreshes preserve it without persisting on disk.
+    writeStorage(window.sessionStorage, STORAGE_COOKIE_KEY, sessionCookie);
+    if (persistCookie) {
+      writeStorage(window.localStorage, STORAGE_PERSIST_COOKIE_KEY, '1');
+      writeStorage(window.localStorage, STORAGE_COOKIE_KEY, sessionCookie);
     } else {
-      removeStorage(STORAGE_USERNAME_KEY);
-      removeStorage(STORAGE_COOKIE_KEY);
+      removeStorage(window.localStorage, STORAGE_PERSIST_COOKIE_KEY);
+      removeStorage(window.localStorage, STORAGE_COOKIE_KEY);
     }
-  }, [remember, username, sessionCookie]);
+  }, [persistCookie, username, sessionCookie]);
 
   const handleClearSaved = () => {
     setUsername('');
     setSessionCookie('');
+    setPersistCookie(false);
     setShowPrivate(false);
-    removeStorage(STORAGE_USERNAME_KEY);
-    removeStorage(STORAGE_COOKIE_KEY);
+    removeStorage(window.localStorage, STORAGE_USERNAME_KEY);
+    removeStorage(window.localStorage, STORAGE_COOKIE_KEY);
+    removeStorage(window.localStorage, STORAGE_PERSIST_COOKIE_KEY);
+    removeStorage(window.sessionStorage, STORAGE_COOKIE_KEY);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -130,10 +147,10 @@ export function ProfileLoader({
           <label className="checkbox-label">
             <input
               type="checkbox"
-              checked={remember}
-              onChange={(e) => setRemember(e.target.checked)}
+              checked={persistCookie}
+              onChange={(e) => setPersistCookie(e.target.checked)}
             />
-            Remember WoWthing link &amp; cookie in this browser
+            Also persist session cookie across browser restarts (localStorage)
           </label>
 
           {(username || sessionCookie) && (
@@ -158,8 +175,9 @@ export function ProfileLoader({
             />
             <span className="small-muted">
               Note: wowthing.org strips bag items and character gold from unauthenticated public endpoints.
-              When remembered, your link &amp; cookie are stored only in this browser&apos;s localStorage and
-              forwarded per-request over HTTPS to wowthing.org (never logged or saved to SQLite on the server).
+              By default, your cookie stays in this tab&apos;s sessionStorage (survives page refresh and clears when
+              you close the tab) and is forwarded per-request over HTTPS to wowthing.org (never logged or saved to
+              SQLite on the server).
             </span>
           </div>
         )}

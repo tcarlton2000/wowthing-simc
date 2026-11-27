@@ -2,6 +2,7 @@ package simc
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1162,6 +1163,122 @@ func TestGenerateWinningSimcWithTopAlternativesIncludesBagItems(t *testing.T) {
 	}
 	if strings.Count(out, "id=275526") != 1 {
 		t.Fatalf("expected already-equipped Ring 2 (275526) not duplicated in bags, got:\n%s", out)
+	}
+}
+
+func TestSimcDirectiveInjectionAndSanitizeHardening(t *testing.T) {
+	char := sampleCharacter()
+	char.ClassSlug = "input"
+	char.Name = "/proc/self/environ\\\""
+	char.Region = "evil.example?"
+	char.Role = "admin=1"
+	char.TalentLoadoutCode = "CcE+valid/hash=="
+
+	raw := GenerateRawRaidbotsSimc(char)
+	if strings.Contains(raw, `input=`) {
+		t.Fatalf("expected invalid classSlug 'input' to be rejected/defaulted, got:\n%s", raw)
+	}
+	if !strings.Contains(raw, `warrior="/proc/self/environ"`) {
+		t.Fatalf("expected fallback warrior class and stripped backslash/quote, got:\n%s", raw)
+	}
+	if !strings.Contains(raw, "region=us\n") || !strings.Contains(raw, "role=attack\n") {
+		t.Fatalf("expected region/role allowlist fallback, got:\n%s", raw)
+	}
+	if !strings.Contains(raw, "talents=CcE+valid/hash==\n") {
+		t.Fatalf("expected valid base64 talent hash preserved, got:\n%s", raw)
+	}
+
+	s := SimSettings{
+		TargetError: 0.0001,
+		Flask:       "tempered_flask=override",
+	}.Sanitize()
+	if s.TargetError != 0.05 {
+		t.Fatalf("expected TargetError floor 0.05, got %v", s.TargetError)
+	}
+	if strings.Contains(s.Flask, "=") {
+		t.Fatalf("expected '=' stripped from Flask token, got %q", s.Flask)
+	}
+}
+
+func TestOptimizerCorrectness_WandSingleRingPinsFuryAndSegfault(t *testing.T) {
+	// 1. Wand (InvRanged2 + WeaponWand) must classify as "mh" and pair with Off-Hand for casters (e.g. Mage 62).
+	wand := wowthing.GearItem{
+		InstanceID: "eq-wand", Source: "equipped", Slot: wowthing.SlotMainHand,
+		ItemID: 300001, Name: "Arcane Wand", ItemLevel: 305,
+		InventoryType: wowthing.InvRanged2, ClassID: ItemClassWeapon, SubclassID: WeaponWand, PrimaryStat: PrimaryStatIntellect,
+	}
+	if cls := ClassifyWeapon(wand, 62); cls != "mh" {
+		t.Fatalf("expected Wand to classify as mh, got %q", cls)
+	}
+	oh := wowthing.GearItem{
+		InstanceID: "eq-oh", Source: "equipped", Slot: wowthing.SlotOffHand,
+		ItemID: 300002, Name: "Spellbook", ItemLevel: 305,
+		InventoryType: wowthing.InvHeldInOffHand, ClassID: ItemClassArmor, SubclassID: ArmorMisc, PrimaryStat: PrimaryStatIntellect,
+	}
+	wandPairs := enumerateWeaponPairs([]upgrades.UpgradedItem{
+		{BaseItem: wand, TargetItemLvl: 305},
+		{BaseItem: oh, TargetItemLvl: 305},
+	}, 62)
+	if len(wandPairs) != 1 || wandPairs[0][wowthing.SlotMainHand].BaseItem.ItemID != 300001 || wandPairs[0][wowthing.SlotOffHand].BaseItem.ItemID != 300002 {
+		t.Fatalf("expected Wand + Off-Hand pair, got %+v", wandPairs)
+	}
+
+	// 2. Single ring with multiple upgrade ranks must NOT be dropped by buildUnorderedPairs.
+	ringItem := wowthing.GearItem{InstanceID: "eq-r1", ItemID: 300010, ItemLevel: 295, InventoryType: wowthing.InvFinger}
+	singleRingPool := []upgrades.UpgradedItem{
+		{BaseItem: ringItem, TargetRank: 1, TargetItemLvl: 295},
+		{BaseItem: ringItem, TargetRank: 2, TargetItemLvl: 298},
+	}
+	ringSingles := buildUnorderedPairs(wowthing.SlotRing1, wowthing.SlotRing2, singleRingPool, ringItem, wowthing.GearItem{})
+	if len(ringSingles) != 2 || ringSingles[1][wowthing.SlotRing1].TargetItemLvl != 298 {
+		t.Fatalf("expected 2 single-ring upgrade choices, got %+v", ringSingles)
+	}
+
+	// 3. PinnedBySlot must honor Ring and MainHand pins.
+	char := sampleCharacter()
+	r1 := wowthing.GearItem{InstanceID: "r1", Source: "equipped", Slot: wowthing.SlotRing1, ItemID: 300011, Name: "Ring A", ItemLevel: 300, InventoryType: wowthing.InvFinger}
+	r2 := wowthing.GearItem{InstanceID: "r2", Source: "equipped", Slot: wowthing.SlotRing2, ItemID: 300012, Name: "Ring B", ItemLevel: 300, InventoryType: wowthing.InvFinger}
+	r3 := wowthing.GearItem{InstanceID: "r3", Source: "bag", Slot: 1, ItemID: 300013, Name: "Ring C", ItemLevel: 310, InventoryType: wowthing.InvFinger}
+	char.EquippedItems[wowthing.SlotRing1] = r1
+	char.EquippedItems[wowthing.SlotRing2] = r2
+	char.BagItems = append(char.BagItems, r3)
+	gen := GenerateLegalLoadouts(char, upgrades.DefaultMidnightSeason2Rules(), OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 50,
+		PinnedBySlot:    map[int]string{wowthing.SlotRing1: "r1"},
+	})
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected candidates with pinned ring")
+	}
+	for _, c := range gen.Candidates {
+		if c.Slots[wowthing.SlotRing1].BaseItem.InstanceID != "r1" {
+			t.Fatalf("expected Ring1 pinned to r1, got %+v", c.Slots[wowthing.SlotRing1])
+		}
+	}
+
+	// 4. Fury Warrior DualWield2H includes both MH/OH orders for two distinct 2H weapons.
+	wA := upgrades.UpgradedItem{BaseItem: wowthing.GearItem{InstanceID: "2h-a", ItemID: 300021, InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: Weapon2HSword, PrimaryStat: PrimaryStatStrength}, TargetItemLvl: 305}
+	wB := upgrades.UpgradedItem{BaseItem: wowthing.GearItem{InstanceID: "2h-b", ItemID: 300022, InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: Weapon2HSword, PrimaryStat: PrimaryStatStrength}, TargetItemLvl: 300}
+	furyCombos := enumerateWeaponPairs([]upgrades.UpgradedItem{wA, wB}, 72)
+	hasAB, hasBA := false, false
+	for _, c := range furyCombos {
+		if c[wowthing.SlotMainHand].BaseItem.InstanceID == "2h-a" && c[wowthing.SlotOffHand].BaseItem.InstanceID == "2h-b" {
+			hasAB = true
+		}
+		if c[wowthing.SlotMainHand].BaseItem.InstanceID == "2h-b" && c[wowthing.SlotOffHand].BaseItem.InstanceID == "2h-a" {
+			hasBA = true
+		}
+	}
+	if !hasAB || !hasBA {
+		t.Fatalf("expected both (2h-a,2h-b) and (2h-b,2h-a) for Fury DualWield2H, got hasAB=%v hasBA=%v", hasAB, hasBA)
+	}
+
+	// 5. isSegfaultError must not treat SIGKILL (OOM) as a segfault.
+	if isSegfaultError(fmt.Errorf("simc exited with error (signal: killed)")) {
+		t.Fatalf("signal: killed should not be classified as SIGSEGV")
+	}
+	if !isSegfaultError(fmt.Errorf("simc exited with error (signal: segmentation fault)")) {
+		t.Fatalf("expected segmentation fault to be classified as SIGSEGV")
 	}
 }
 

@@ -460,8 +460,8 @@ describe('Matrix Catalyst Configurator & Results UI', () => {
   });
 });
 
-describe('ProfileLoader localStorage persistence', () => {
-  it('saves and restores WoWthing URL and session cookie across refreshes and clears on demand', () => {
+describe('ProfileLoader browser storage persistence', () => {
+  const createStorageMock = () => {
     const backing = new Map<string, string>();
     const storageMock: Storage = {
       get length() {
@@ -477,7 +477,14 @@ describe('ProfileLoader localStorage persistence', () => {
         backing.set(key, String(value));
       },
     };
-    vi.stubGlobal('localStorage', storageMock);
+    return storageMock;
+  };
+
+  it('stores link in localStorage and cookie in sessionStorage by default, with opt-in localStorage cookie persistence', () => {
+    const localMock = createStorageMock();
+    const sessionMock = createStorageMock();
+    vi.stubGlobal('localStorage', localMock);
+    vi.stubGlobal('sessionStorage', sessionMock);
     const onFetchUser = vi.fn();
 
     try {
@@ -499,6 +506,11 @@ describe('ProfileLoader localStorage persistence', () => {
       fireEvent.change(screen.getByLabelText(/wowthing\.org Session Cookie/i), {
         target: { value: 'CfDJ8_test_cookie_value' },
       });
+
+      // Default security behavior: cookie is saved in sessionStorage (survives refresh) and NOT written to localStorage.
+      expect(window.localStorage.getItem('wowthing-simc.username')).toBe('https://wowthing.org/user/tcarlton');
+      expect(window.sessionStorage.getItem('wowthing-simc.sessionCookie')).toBe('CfDJ8_test_cookie_value');
+      expect(window.localStorage.getItem('wowthing-simc.sessionCookie')).toBeNull();
       unmount();
 
       // Simulate page refresh by re-mounting ProfileLoader.
@@ -526,9 +538,14 @@ describe('ProfileLoader localStorage persistence', () => {
         'CfDJ8_test_cookie_value'
       );
 
+      // Opt-in checkbox persists cookie to localStorage across browser restarts.
+      fireEvent.click(screen.getByLabelText(/Also persist session cookie across browser restarts/i));
+      expect(window.localStorage.getItem('wowthing-simc.sessionCookie')).toBe('CfDJ8_test_cookie_value');
+
       fireEvent.click(screen.getByRole('button', { name: /Clear Saved/i }));
       expect(window.localStorage.getItem('wowthing-simc.username')).toBeNull();
       expect(window.localStorage.getItem('wowthing-simc.sessionCookie')).toBeNull();
+      expect(window.sessionStorage.getItem('wowthing-simc.sessionCookie')).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

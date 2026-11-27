@@ -249,6 +249,9 @@ func (o CatalystOptions) Sanitize() CatalystOptions {
 	if out.MaxCharges < 0 {
 		out.MaxCharges = 0
 	}
+	if out.MaxCharges > 8 {
+		out.MaxCharges = 8
+	}
 	switch strings.ToLower(strings.TrimSpace(out.MinTrack)) {
 	case "veteran":
 		out.MinTrack = "Veteran"

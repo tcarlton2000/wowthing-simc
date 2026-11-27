@@ -45,8 +45,11 @@ func NewClient(baseURL string, httpTimeout time.Duration, store *db.Store, talen
 			if len(via) >= 5 {
 				return fmt.Errorf("too many redirects")
 			}
-			// Preserve Cookie header only when staying on the same host (wowthing.org).
-			if len(via) > 0 && req.URL.Host == via[0].URL.Host {
+			if req.URL.Scheme != "https" && req.URL.Scheme != "http" {
+				return fmt.Errorf("unsupported redirect scheme %q", req.URL.Scheme)
+			}
+			// Preserve Cookie header only when staying on the exact same scheme + host (prevent HTTPS->HTTP downgrade).
+			if len(via) > 0 && req.URL.Scheme == via[0].URL.Scheme && req.URL.Host == via[0].URL.Host {
 				if c := via[0].Header.Get("Cookie"); c != "" {
 					req.Header.Set("Cookie", c)
 				}
@@ -315,7 +318,14 @@ func (c *Client) doGet(ctx context.Context, targetURL, cookieHeader string) ([]b
 }
 
 func normalizeCookieHeader(raw string) string {
-	trimmed := strings.TrimSpace(raw)
+	var cleaned strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		cleaned.WriteRune(r)
+	}
+	trimmed := strings.TrimSpace(cleaned.String())
 	if trimmed == "" {
 		return ""
 	}

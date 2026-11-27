@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -64,13 +65,14 @@ func (s *Store) CreateJob(ctx context.Context, job SimJob) error {
 }
 
 // UpdateJobProgress updates the status, stage, progress percentage, and combination count.
+// Only transitions jobs that are still queued or running so terminal states (cancelled/completed/failed) are never overwritten.
 func (s *Store) UpdateJobProgress(ctx context.Context, id string, status JobStatus, stage string, pct, totalCombos int) error {
 	now := time.Now().UTC().Unix()
 	_, err := s.sqlDB.ExecContext(ctx, `
 		UPDATE sim_jobs
 		SET status = ?, stage = ?, progress_pct = ?, total_combinations = ?, updated_at = ?
-		WHERE id = ?
-	`, string(status), stage, pct, totalCombos, now, id)
+		WHERE id = ? AND status IN (?, ?)
+	`, string(status), stage, pct, totalCombos, now, id, string(JobStatusQueued), string(JobStatusRunning))
 	if err != nil {
 		return fmt.Errorf("update job progress %q: %w", id, err)
 	}
@@ -78,14 +80,15 @@ func (s *Store) UpdateJobProgress(ctx context.Context, id string, status JobStat
 }
 
 // CompleteJob marks a job completed with its serialized result payload.
+// Only transitions jobs that are still queued or running so a cancelled job is never overwritten.
 func (s *Store) CompleteJob(ctx context.Context, id, resultJSON string, totalCombos int) error {
 	now := time.Now().UTC().Unix()
 	_, err := s.sqlDB.ExecContext(ctx, `
 		UPDATE sim_jobs
 		SET status = ?, stage = 'done', progress_pct = 100, total_combinations = ?,
 		    result_json = ?, error_message = '', updated_at = ?, completed_at = ?
-		WHERE id = ?
-	`, string(JobStatusCompleted), totalCombos, resultJSON, now, now, id)
+		WHERE id = ? AND status IN (?, ?)
+	`, string(JobStatusCompleted), totalCombos, resultJSON, now, now, id, string(JobStatusQueued), string(JobStatusRunning))
 	if err != nil {
 		return fmt.Errorf("complete job %q: %w", id, err)
 	}
@@ -93,13 +96,14 @@ func (s *Store) CompleteJob(ctx context.Context, id, resultJSON string, totalCom
 }
 
 // FailJob marks a job failed or cancelled with a diagnostic message.
+// Only transitions jobs that are still queued or running so terminal states are immutable.
 func (s *Store) FailJob(ctx context.Context, id string, status JobStatus, errMsg string) error {
 	now := time.Now().UTC().Unix()
 	_, err := s.sqlDB.ExecContext(ctx, `
 		UPDATE sim_jobs
 		SET status = ?, error_message = ?, updated_at = ?, completed_at = ?
-		WHERE id = ?
-	`, string(status), errMsg, now, now, id)
+		WHERE id = ? AND status IN (?, ?)
+	`, string(status), errMsg, now, now, id, string(JobStatusQueued), string(JobStatusRunning))
 	if err != nil {
 		return fmt.Errorf("fail job %q: %w", id, err)
 	}
@@ -115,7 +119,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (*SimJob, error) {
 		FROM sim_jobs WHERE id = ?
 	`, id)
 	job, err := scanJob(row)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -133,7 +137,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]SimJob, error) {
 		SELECT id, character_name, realm_slug, region, spec_name, upgrade_mode,
 		       status, stage, progress_pct, total_combinations, settings_json,
 		       result_json, error_message, created_at, updated_at, completed_at
-		FROM sim_jobs ORDER BY created_at DESC LIMIT ?
+		FROM sim_jobs ORDER BY created_at DESC, rowid DESC LIMIT ?
 	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list jobs: %w", err)
@@ -148,7 +152,10 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]SimJob, error) {
 		}
 		jobs = append(jobs, *job)
 	}
-	return jobs, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate jobs: %w", err)
+	}
+	return jobs, nil
 }
 
 // MarkInterruptedJobsFailed marks any leftover running/queued jobs as failed on startup.
@@ -159,7 +166,10 @@ func (s *Store) MarkInterruptedJobsFailed(ctx context.Context) error {
 		SET status = ?, error_message = 'interrupted by server restart', updated_at = ?, completed_at = ?
 		WHERE status IN (?, ?)
 	`, string(JobStatusFailed), now, now, string(JobStatusRunning), string(JobStatusQueued))
-	return err
+	if err != nil {
+		return fmt.Errorf("mark interrupted jobs failed: %w", err)
+	}
+	return nil
 }
 
 type rowScanner interface {

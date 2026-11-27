@@ -143,6 +143,14 @@ function makePlaceholderItem(slot: string, idSuffix: number): any {
   return item;
 }
 
+function cloneItem(it: any): any {
+  const cloned = Object.assign(Object.create(Object.getPrototypeOf(it)), it);
+  if (it.stats && typeof it.stats === "object") {
+    cloned.stats = { ...it.stats };
+  }
+  return cloned;
+}
+
 function buildLoadoutParts(
   lines: string[],
   parseLine: (line: string) => any | null
@@ -154,17 +162,27 @@ function buildLoadoutParts(
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line || !line.includes("id=")) continue;
-    const item = parseLine(line);
-    if (!item) continue;
+    const parsed = parseLine(line);
+    if (!parsed) continue;
+    const item = cloneItem(parsed);
 
     const slotPrefix = line.split("=")[0].trim().toLowerCase();
-    if (slotPrefix === "main_hand" || item.slot === "1H Weapon" || item.slot === "2H Weapon") {
-      mainHand = item;
-    } else if (slotPrefix === "off_hand" || item.slot === "Offhand" || item.slot === "Shield") {
+    if (slotPrefix === "off_hand") {
       offHand = item;
+    } else if (slotPrefix === "main_hand") {
+      mainHand = item;
+    } else if (item.slot === "Offhand" || item.slot === "Shield") {
+      offHand = item;
+    } else if (item.slot === "1H Weapon" || item.slot === "2H Weapon") {
+      mainHand = item;
     } else {
       nonWeapons.push(item);
     }
+  }
+
+  // If an unknown main_hand item defaulted to "2H Weapon" while paired with an off-hand, coerce it to "1H Weapon".
+  if (mainHand && offHand && mainHand.slot === "2H Weapon") {
+    mainHand.slot = "1H Weapon";
   }
 
   // Ensure every slot required by QE TopGearEngine.createSets has at least one entry
@@ -298,13 +316,14 @@ function main() {
       return parsed;
     };
 
-    // Populate player's baseline activeItems & activeStats so QE trinket/effect scaling matches the character's gear.
+    // Populate player's baseline activeItems & activeStats using cloned items so itemCache is never mutated.
     player.activeItems = [];
     for (const line of req.baseline || []) {
       const it = parseLine(line.trim());
       if (it) {
-        it.isEquipped = true;
-        player.addActiveItem(it);
+        const equippedCopy = cloneItem(it);
+        equippedCopy.isEquipped = true;
+        player.addActiveItem(equippedCopy);
       }
     }
     player.updatePlayerStats();
@@ -319,9 +338,9 @@ function main() {
     // equivalent HPS scaled to the spec's model baseline so percentage gains match QE Live identically!
     const useRawHps = baseEval.rawHps > 1000 && castModel?.modelType?.[contentType] === "CastModel";
     const scaleScore = (ev: { score: number; rawHps: number }): number => {
-      if (useRawHps && ev.rawHps > 0 && baseEval.score > 0) {
+      if (useRawHps && baseEval.score > 0) {
         // Combine full hardScore ratio (which includes mana, ally buffs, leech, and dungeon DPS)
-        // anchored at the CastModel's realistic HPS magnitude!
+        // anchored at the CastModel's realistic HPS magnitude without mixing units.
         return (ev.score / baseEval.score) * baseEval.rawHps;
       }
       return ev.score;
@@ -329,12 +348,21 @@ function main() {
 
     const baselineScore = scaleScore(baseEval);
     const candidateScores: Record<string, number> = {};
+    let failedCandidates = 0;
 
     for (const cand of req.candidates || []) {
-      const ev = evaluateLoadout(cand.lines || [], parseLine, player, contentType, baseHPS, castModel);
-      if (ev && ev.score > 0) {
-        candidateScores[cand.id] = scaleScore(ev);
+      try {
+        const ev = evaluateLoadout(cand.lines || [], parseLine, player, contentType, baseHPS, castModel);
+        if (ev && ev.score > 0) {
+          candidateScores[cand.id] = scaleScore(ev);
+        }
+      } catch {
+        failedCandidates++;
       }
+    }
+
+    if (failedCandidates > 0) {
+      warnings.push(`Skipped ${failedCandidates} candidate loadout(s) that raised an error in QE Live.`);
     }
 
     if (unknownItemIDs.size > 0) {

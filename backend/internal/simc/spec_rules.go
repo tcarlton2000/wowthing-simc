@@ -247,6 +247,10 @@ func ClassifyWeapon(item wowthing.GearItem, specID int) string {
 		return ""
 	}
 
+	// Wands use InventoryType InvRanged2 (26) in WoW data, but are main-hand 1H weapons that pair with Off-Hand.
+	if item.SubclassID == WeaponWand {
+		return "mh"
+	}
 	if item.InventoryType == wowthing.InvTwoHand || item.InventoryType == wowthing.InvRanged ||
 		item.InventoryType == wowthing.InvRanged2 || twoHandSubclasses[item.SubclassID] {
 		return "2h"
