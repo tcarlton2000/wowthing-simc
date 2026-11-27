@@ -1090,5 +1090,81 @@ func TestCatalystOptimizerAndRedirectedBaseStatsSimc(t *testing.T) {
 	}
 }
 
+func TestGenerateWinningSimcWithTopAlternativesIncludesBagItems(t *testing.T) {
+	char := sampleCharacter()
+	winner := map[int]upgrades.UpgradedItem{
+		wowthing.SlotHead: {
+			BaseItem: wowthing.GearItem{
+				InstanceID: "eq-1", ItemID: 270378, Name: "Hero Helm", ItemLevel: 305, InventoryType: wowthing.InvHead,
+			},
+			TargetRank: 1, TargetItemLvl: 305, TargetBonusIDs: []int{12837, 13662},
+			Catalyzed: true, CatalyzedItemID: 271456, CatalyzedItemName: "Tempered Horns of the Jade Warlord",
+		},
+		wowthing.SlotBack: {
+			BaseItem: wowthing.GearItem{
+				InstanceID: "eq-back", ItemID: 275525, Name: "Preyhunter's Cloak", ItemLevel: 305, InventoryType: wowthing.InvBack,
+			},
+			TargetRank: 1, TargetItemLvl: 305, TargetBonusIDs: []int{12841},
+		},
+		wowthing.SlotRing2: {
+			BaseItem: wowthing.GearItem{
+				InstanceID: "eq-r2", ItemID: 275526, Name: "Equipped Ring 2", ItemLevel: 305, InventoryType: wowthing.InvFinger,
+			},
+			TargetRank: 1, TargetItemLvl: 305,
+		},
+	}
+
+	// Runner-up #2 swaps back to Pledgebearer's Pall (305) and keeps Head uncatalyzed, plus same Ring 2 in Ring 1 slot.
+	alt1 := map[int]upgrades.UpgradedItem{
+		wowthing.SlotHead: {
+			BaseItem: wowthing.GearItem{
+				InstanceID: "eq-1", ItemID: 270378, Name: "Hero Helm", ItemLevel: 305, InventoryType: wowthing.InvHead,
+			},
+			TargetRank: 1, TargetItemLvl: 305, TargetBonusIDs: []int{12837},
+		},
+		wowthing.SlotBack: {
+			BaseItem: wowthing.GearItem{
+				InstanceID: "bag-pall", ItemID: 272230, Name: "Pledgebearer's Pall", ItemLevel: 305, InventoryType: wowthing.InvBack,
+			},
+			TargetRank: 5, TargetItemLvl: 305, TargetBonusIDs: []int{12837},
+		},
+		wowthing.SlotRing1: winner[wowthing.SlotRing2], // Already equipped in winner (should NOT duplicate in bags)
+	}
+	// Runner-up #3 also uses Pledgebearer's Pall (should NOT duplicate in bags) and a bag ring.
+	alt2 := map[int]upgrades.UpgradedItem{
+		wowthing.SlotBack: alt1[wowthing.SlotBack],
+		wowthing.SlotRing2: {
+			BaseItem: wowthing.GearItem{
+				InstanceID: "bag-ring", ItemID: 275527, Name: "Preyhunter's Ring", ItemLevel: 305, InventoryType: wowthing.InvFinger,
+			},
+			TargetRank: 1, TargetItemLvl: 305,
+		},
+	}
+
+	out := GenerateWinningSimcWithTopAlternatives(char, winner, []map[int]upgrades.UpgradedItem{alt1, alt2})
+	for _, want := range []string{
+		"head=,id=271456,bonus_id=12837/13662,redirected_base_stats=270378",
+		"### Gear from Bags",
+		"# Hero Helm (305)",
+		"# head=,id=270378,bonus_id=12837",
+		"# Pledgebearer's Pall (305)",
+		"# back=,id=272230,bonus_id=12837",
+		"# Preyhunter's Ring (305)",
+		"# finger1=,id=275527",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in winning simc output, got:\n%s", want, out)
+		}
+	}
+	// Pledgebearer's Pall must appear only once in bags, and Equipped Ring 2 must not be duplicated in bags.
+	if strings.Count(out, "id=272230") != 1 {
+		t.Fatalf("expected Pledgebearer's Pall (272230) once in bags, got:\n%s", out)
+	}
+	if strings.Count(out, "id=275526") != 1 {
+		t.Fatalf("expected already-equipped Ring 2 (275526) not duplicated in bags, got:\n%s", out)
+	}
+}
+
+
 
 

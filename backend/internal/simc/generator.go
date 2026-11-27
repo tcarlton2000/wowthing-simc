@@ -183,9 +183,23 @@ func GenerateRawRaidbotsSimc(char wowthing.CharacterProfile) string {
 
 // GenerateWinningSimc builds a standalone `.simc` string representing a winning upgraded loadout.
 func GenerateWinningSimc(char wowthing.CharacterProfile, loadout map[int]upgrades.UpgradedItem) string {
+	return GenerateWinningSimcWithTopAlternatives(char, loadout, nil)
+}
+
+// GenerateWinningSimcWithTopAlternatives builds a `.simc` string with the winning loadout equipped
+// and all distinct alternative item/upgrade/Catalyst variants from the remaining top-N loadouts
+// listed under `### Gear from Bags` (in standard Raidbots / SimC `/simc` bag comment format).
+func GenerateWinningSimcWithTopAlternatives(
+	char wowthing.CharacterProfile,
+	loadout map[int]upgrades.UpgradedItem,
+	topLoadouts []map[int]upgrades.UpgradedItem,
+) string {
 	var b strings.Builder
 	writeHeader(&b, char)
 	b.WriteString("\n")
+
+	equippedVariants := make(map[string]bool, len(loadout))
+	equippedLines := make(map[string]bool, len(loadout))
 
 	for _, slot := range equippedSlotOrder {
 		u, ok := loadout[slot]
@@ -198,8 +212,97 @@ func GenerateWinningSimc(char wowthing.CharacterProfile, loadout map[int]upgrade
 		}
 		b.WriteString(formatUpgradedItemLine(slotKey, u))
 		b.WriteString("\n")
+
+		equippedVariants[VariantKey(u)] = true
+		bagSlot := bagSlotKeyForUpgradedItem(slot, u)
+		if bagSlot != "" {
+			equippedLines[formatUpgradedItemLine(bagSlot, u)] = true
+		}
 	}
+
+	type bagAlt struct {
+		slotOrder int
+		slotKey   string
+		item      upgrades.UpgradedItem
+		line      string
+	}
+
+	slotRank := make(map[int]int, len(equippedSlotOrder))
+	for i, s := range equippedSlotOrder {
+		slotRank[s] = i
+	}
+
+	seenBagVariants := make(map[string]bool)
+	seenBagLines := make(map[string]bool)
+	var alts []bagAlt
+
+	for _, altLoadout := range topLoadouts {
+		for _, slot := range equippedSlotOrder {
+			u, ok := altLoadout[slot]
+			if !ok || u.BaseItem.ItemID <= 0 {
+				continue
+			}
+			vk := VariantKey(u)
+			if equippedVariants[vk] || seenBagVariants[vk] {
+				continue
+			}
+			bagSlot := bagSlotKeyForUpgradedItem(slot, u)
+			if bagSlot == "" {
+				continue
+			}
+			line := formatUpgradedItemLine(bagSlot, u)
+			if equippedLines[line] || seenBagLines[line] {
+				continue
+			}
+			seenBagVariants[vk] = true
+			seenBagLines[line] = true
+			alts = append(alts, bagAlt{
+				slotOrder: slotRank[slot],
+				slotKey:   bagSlot,
+				item:      u,
+				line:      line,
+			})
+		}
+	}
+
+	if len(alts) > 0 {
+		sort.SliceStable(alts, func(i, j int) bool {
+			if alts[i].slotOrder != alts[j].slotOrder {
+				return alts[i].slotOrder < alts[j].slotOrder
+			}
+			if alts[i].item.TargetItemLvl != alts[j].item.TargetItemLvl {
+				return alts[i].item.TargetItemLvl > alts[j].item.TargetItemLvl
+			}
+			return alts[i].item.EffectiveItemID() < alts[j].item.EffectiveItemID()
+		})
+
+		b.WriteString("\n### Gear from Bags\n#\n")
+		for _, alt := range alts {
+			comment := fmt.Sprintf("%s (%d)", sanitizeComment(alt.item.EffectiveItemName()), alt.item.TargetItemLvl)
+			if alt.item.Catalyzed && alt.item.BaseItem.Name != "" {
+				comment += fmt.Sprintf(" [Catalyzed from %s]", sanitizeComment(alt.item.BaseItem.Name))
+			}
+			b.WriteString("# " + comment + "\n")
+			b.WriteString("# " + alt.line + "\n#\n")
+		}
+	}
+
 	return b.String()
+}
+
+func bagSlotKeyForUpgradedItem(slot int, u upgrades.UpgradedItem) string {
+	if key := wowthing.SimcSlotForInventoryType(u.BaseItem.InventoryType); key != "" {
+		return key
+	}
+	// Normalize pair slots (finger2 -> finger1, trinket2 -> trinket1) to match Raidbots/SimC bag syntax.
+	switch slot {
+	case wowthing.SlotRing2:
+		return "finger1"
+	case wowthing.SlotTrinket2:
+		return "trinket1"
+	default:
+		return wowthing.SlotName(slot)
+	}
 }
 
 // GenerateProfilesetSimc generates the input file for a local SimulationCraft batch run:

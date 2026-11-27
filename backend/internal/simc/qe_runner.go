@@ -214,22 +214,28 @@ func (r *Runner) runQEOptimization(
 		return len(ranked[i].Swaps) < len(ranked[j].Swaps)
 	})
 
-	winnerID := ranked[0].CandidateID
-	if winnerID == "baseline" {
-		ranked[0].WinningSimc = GenerateWinningSimc(char, baselineSlots)
-	} else {
-		for _, cand := range gen.Candidates {
-			if cand.ID == winnerID {
-				ranked[0].WinningSimc = GenerateWinningSimc(char, cand.Slots)
-				break
-			}
-		}
-	}
-
 	topN := ranked
 	if len(topN) > 10 {
 		topN = topN[:10]
 	}
+
+	slotsByID := make(map[string]map[int]upgrades.UpgradedItem, len(gen.Candidates)+1)
+	slotsByID["baseline"] = baselineSlots
+	for _, cand := range gen.Candidates {
+		slotsByID[cand.ID] = cand.Slots
+	}
+	winnerSlots := slotsByID[topN[0].CandidateID]
+	if winnerSlots == nil {
+		winnerSlots = baselineSlots
+	}
+	altLoadouts := make([]map[int]upgrades.UpgradedItem, 0, len(topN)-1)
+	for _, rc := range topN[1:] {
+		if sl, ok := slotsByID[rc.CandidateID]; ok {
+			altLoadouts = append(altLoadouts, sl)
+		}
+	}
+	topN[0].WinningSimc = GenerateWinningSimcWithTopAlternatives(char, winnerSlots, altLoadouts)
+	ranked[0].WinningSimc = topN[0].WinningSimc
 
 	return &OptimizationResult{
 		Engine:            "qe-live",
