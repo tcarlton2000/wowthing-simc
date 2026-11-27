@@ -1321,6 +1321,156 @@ func TestBeamSearchEarlyCrestPruningAndIncrementalLegality(t *testing.T) {
 	}
 }
 
+func TestMultiStageOptimizationChunkingBisectionAndNodeConversion(t *testing.T) {
+	// Input-inspecting mock simc binary that:
+	// - returns spell_query talent defs for ConvertNodesToSimcTalents
+	// - rejects bad talent hash in ValidateTalentHash
+	// - crashes (exit 139 SIGSEGV) on any profileset containing id=299999 (to test Stage 0/batch bisection!)
+	// - scores every other profileset deterministically from its profileset name!
+	tmpDir := t.TempDir()
+	fakeSimc := filepath.Join(tmpDir, "fake-simc")
+	script := `#!/bin/sh
+if [ "$1" = "display_build=1" ]; then
+  echo "SimulationCraft 1200-01"
+  exit 0
+fi
+if echo "$1" | grep -q '^spell_query='; then
+  cat <<'EOF'
+Name     : Mortal Strike
+Entry    : 1001
+Node     : 501
+Spell    : 12294
+Max Rank : 1
+Tree     : spec (2)
+Spec     : Arms (71)
+
+Name     : Impale
+Entry    : 1002
+Node     : 502
+Spell    : 383155
+Max Rank : 1
+Tree     : class (1)
+
+Name     : Slayer's Dominance
+Entry    : 2001
+Node     : 601
+Spell    : 444767
+Max Rank : 1
+Tree     : hero (3)
+Subtree  : 40
+EOF
+  exit 0
+fi
+if grep -q 'talents=INVALID_HASH' "$1"; then
+  echo "Error: Invalid talent hash" >&2
+  exit 81
+fi
+if grep -q 'id=299999' "$1"; then
+  echo "Segmentation fault" >&2
+  exit 139
+fi
+JSON_OUT=$(grep '^json2=' "$1" | head -n1 | cut -d= -f2-)
+if [ -z "$JSON_OUT" ]; then
+  exit 0
+fi
+NAMES=$(grep '^profileset\."' "$1" | cut -d'"' -f2 | sort -u)
+RESULTS=""
+SCORE=91000
+for N in $NAMES; do
+  SCORE=$((SCORE + 250))
+  if [ -n "$RESULTS" ]; then RESULTS="$RESULTS,"; fi
+  RESULTS="${RESULTS}{\"name\":\"${N}\",\"mean\":${SCORE}.0}"
+done
+cat <<EOF > "$JSON_OUT"
+{
+  "sim": {
+    "players": [{"name": "Arthas", "collected_data": {"dps": {"mean": 90000.0}}}],
+    "profilesets": {"results": [${RESULTS}]}
+  }
+}
+EOF
+exit 0
+`
+	if err := os.WriteFile(fakeSimc, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake-simc: %v", err)
+	}
+
+	runner := &Runner{SimcBin: fakeSimc, Threads: 2, Timeout: 10 * time.Second}
+	ctx := context.Background()
+
+	// 1. ValidateTalentHash: valid, invalid, and cancelled ctx.
+	char := sampleCharacter()
+	char.TalentLoadoutCode = "VALID_HASH"
+	if err := runner.ValidateTalentHash(ctx, char); err != nil {
+		t.Fatalf("expected valid hash to pass, got %v", err)
+	}
+	char.TalentLoadoutCode = "INVALID_HASH"
+	if err := runner.ValidateTalentHash(ctx, char); err == nil {
+		t.Fatalf("expected invalid hash error")
+	}
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := runner.ValidateTalentHash(canceledCtx, char); err == nil {
+		t.Fatalf("expected canceled context error from ValidateTalentHash")
+	}
+
+	// 2. ConvertNodesToSimcTalents end-to-end (class + spec + hero).
+	talentCacheMu.Lock()
+	delete(talentCache, "warrior")
+	talentCacheMu.Unlock()
+	clsT, specT, heroT, matched, skipped, err := runner.ConvertNodesToSimcTalents(ctx, "warrior", 71, []wowthing.TalentNode{
+		{NodeID: 501, Rank: 1, SpellID: 12294},
+		{NodeID: 502, Rank: 1, SpellID: 383155},
+		{NodeID: 601, Rank: 1, SpellID: 444767},
+		{NodeID: 999, Rank: 1, SpellID: 999999},
+	})
+	if err != nil || matched != 3 || skipped != 1 || clsT != "1002:1" || specT != "1001:1" || heroT != "2001:1" {
+		t.Fatalf("unexpected ConvertNodesToSimcTalents output: cls=%q spec=%q hero=%q matched=%d skipped=%d err=%v",
+			clsT, specT, heroT, matched, skipped, err)
+	}
+
+	// 3. Multi-stage RunOptimization with > 120 raw search space (triggers Stage 0, Stage 1, Stage 2, Stage 3)
+	// plus a crashing bag item (id=299999) isolated by Stage 0 bisection without aborting the run!
+	char.TalentLoadoutCode = "VALID_HASH"
+	char.BagItems = []wowthing.GearItem{
+		{InstanceID: "b-head-1", Source: "bag", Slot: 1, ItemID: 210001, Name: "Head A", ItemLevel: 305, InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+		{InstanceID: "b-head-2", Source: "bag", Slot: 2, ItemID: 210002, Name: "Head B", ItemLevel: 308, InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+		{InstanceID: "b-head-crash", Source: "bag", Slot: 3, ItemID: 299999, Name: "Crashing Helm", ItemLevel: 311, InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+		{InstanceID: "b-neck-1", Source: "bag", Slot: 4, ItemID: 210003, Name: "Neck A", ItemLevel: 305, InventoryType: wowthing.InvNeck, ClassID: ItemClassArmor, SubclassID: ArmorMisc},
+		{InstanceID: "b-neck-2", Source: "bag", Slot: 5, ItemID: 210004, Name: "Neck B", ItemLevel: 308, InventoryType: wowthing.InvNeck, ClassID: ItemClassArmor, SubclassID: ArmorMisc},
+		{InstanceID: "b-sh-1", Source: "bag", Slot: 6, ItemID: 210005, Name: "Shoulder A", ItemLevel: 305, InventoryType: wowthing.InvShoulders, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+		{InstanceID: "b-sh-2", Source: "bag", Slot: 7, ItemID: 210006, Name: "Shoulder B", ItemLevel: 308, InventoryType: wowthing.InvShoulders, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+		{InstanceID: "b-ch-1", Source: "bag", Slot: 8, ItemID: 210007, Name: "Chest A", ItemLevel: 305, InventoryType: wowthing.InvChest, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+		{InstanceID: "b-ch-2", Source: "bag", Slot: 9, ItemID: 210008, Name: "Chest B", ItemLevel: 308, InventoryType: wowthing.InvChest, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+		{InstanceID: "b-lg-1", Source: "bag", Slot: 10, ItemID: 210009, Name: "Legs A", ItemLevel: 305, InventoryType: wowthing.InvLegs, ClassID: ItemClassArmor, SubclassID: ArmorPlate},
+	}
+	callerExcluded := map[string]bool{}
+	var stages []string
+	res, err := runner.RunOptimization(ctx, char, upgrades.DefaultMidnightSeason2Rules(), DefaultSimSettings(), OptimizeOptions{
+		Mode:                upgrades.ModeExisting,
+		MaxCombinations:     60,
+		ExcludedInstanceIDs: callerExcluded,
+	}, func(stage string, _ int, _ int) {
+		stages = append(stages, stage)
+	})
+	if err != nil {
+		t.Fatalf("multi-stage RunOptimization failed: %v", err)
+	}
+	if res.Winning.MeanDPS <= res.BaselineDPS || len(res.TopCandidates) == 0 {
+		t.Fatalf("expected winning loadout > baseline, got %+v", res)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatalf("expected Stage 0 crash warning for id=299999")
+	}
+	// Caller's ExcludedInstanceIDs map must NOT have been mutated in place.
+	if len(callerExcluded) != 0 {
+		t.Fatalf("expected caller ExcludedInstanceIDs map to stay unmutated, got %+v", callerExcluded)
+	}
+	if len(stages) < 4 {
+		t.Fatalf("expected progress callbacks across multi-stage funnel, got %v", stages)
+	}
+}
+
 
 
 

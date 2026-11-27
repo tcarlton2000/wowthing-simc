@@ -218,11 +218,6 @@ func GenerateRawRaidbotsSimc(char wowthing.CharacterProfile) string {
 	return b.String()
 }
 
-// GenerateWinningSimc builds a standalone `.simc` string representing a winning upgraded loadout.
-func GenerateWinningSimc(char wowthing.CharacterProfile, loadout map[int]upgrades.UpgradedItem) string {
-	return GenerateWinningSimcWithTopAlternatives(char, loadout, nil)
-}
-
 // GenerateWinningSimcWithTopAlternatives builds a `.simc` string with the winning loadout equipped
 // and all distinct alternative item/upgrade/Catalyst variants from the remaining top-N loadouts
 // listed under `### Gear from Bags` (in standard Raidbots / SimC `/simc` bag comment format).

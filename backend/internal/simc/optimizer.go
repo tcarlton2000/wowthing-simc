@@ -1674,14 +1674,6 @@ func isPartialLegalityOK(loadout map[int]upgrades.UpgradedItem) bool {
 	return true
 }
 
-func partialGoldCost(loadout map[int]upgrades.UpgradedItem) int64 {
-	var total int64
-	for _, u := range loadout {
-		total += u.GoldCost
-	}
-	return total
-}
-
 func sumIlvl(m map[int]upgrades.UpgradedItem) int {
 	total := 0
 	for _, u := range m {
@@ -1718,19 +1710,6 @@ func calcGroupProduct(groups [][]slotChoice) int {
 		}
 	}
 	return prod
-}
-
-func isSingleArmorGroup(g []slotChoice) bool {
-	if len(g) == 0 || len(g[0].assignments) != 1 {
-		return false
-	}
-	for slot := range g[0].assignments {
-		if slot == wowthing.SlotMainHand || slot == wowthing.SlotOffHand ||
-			slot == wowthing.SlotTrinket1 || slot == wowthing.SlotTrinket2 {
-			return false
-		}
-	}
-	return true
 }
 
 // pruneDominatedVariants removes mathematically dominated upgrade variants:

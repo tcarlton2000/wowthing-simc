@@ -604,17 +604,6 @@ func isRecoverableSimcInitError(err error) bool {
 		strings.Contains(lower, "simc exited with error")
 }
 
-func (r *Runner) runSimcBatch(
-	ctx context.Context,
-	char wowthing.CharacterProfile,
-	settings SimSettings,
-	candidates []CandidateLoadout,
-	targetError float64,
-	iterations int,
-) (*simcBatchResult, error) {
-	return r.runSimcBatchWithThreads(ctx, char, settings, candidates, targetError, iterations, r.Threads)
-}
-
 func (r *Runner) runSimcBatchWithThreads(
 	ctx context.Context,
 	char wowthing.CharacterProfile,

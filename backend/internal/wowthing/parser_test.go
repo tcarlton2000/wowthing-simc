@@ -443,4 +443,127 @@ func TestNormalizeSimcClassAndRaceSlugs(t *testing.T) {
 	}
 }
 
+func TestValidationHelpersMappingsAndCookieNormalization(t *testing.T) {
+	// Region, realm, and character name validation (SSRF / path traversal guards).
+	for _, goodReg := range []string{"us", "EU", " kr ", "tw"} {
+		if _, err := ValidateRegion(goodReg); err != nil {
+			t.Fatalf("expected valid region %q, got %v", goodReg, err)
+		}
+	}
+	for _, badReg := range []string{"", "cn", "attacker.example?", "us.evil.com"} {
+		if _, err := ValidateRegion(badReg); err == nil {
+			t.Fatalf("expected invalid region %q to fail", badReg)
+		}
+	}
+	if got, err := ValidateRealmSlug("Area-52"); err != nil || got != "area-52" {
+		t.Fatalf("expected valid realm slug area-52, got %q err=%v", got, err)
+	}
+	for _, badRealm := range []string{"", "../etc", "illidan/evil", "realm name"} {
+		if _, err := ValidateRealmSlug(badRealm); err == nil {
+			t.Fatalf("expected invalid realm slug %q to fail", badRealm)
+		}
+	}
+	if got, err := ValidateCharacterName("Arthas"); err != nil || got != "Arthas" {
+		t.Fatalf("expected valid character name, got %q err=%v", got, err)
+	}
+	for _, badName := range []string{"", "../secret", "a/b", "a\\b", "foo?bar", "bad\nname"} {
+		if _, err := ValidateCharacterName(badName); err == nil {
+			t.Fatalf("expected invalid character name %q to fail", badName)
+		}
+	}
+
+	// Cookie normalization strips control chars, Cookie: prefix, and wraps bare identity token.
+	if got := normalizeCookieHeader("  Cookie: .AspNetCore.Identity.Application=abc\r\n"); got != ".AspNetCore.Identity.Application=abc" {
+		t.Fatalf("unexpected normalized cookie with prefix: %q", got)
+	}
+	if got := normalizeCookieHeader("rawTokenValue123\n"); got != ".AspNetCore.Identity.Application=rawTokenValue123" {
+		t.Fatalf("unexpected wrapped bare cookie: %q", got)
+	}
+	if got := normalizeCookieHeader("   "); got != "" {
+		t.Fatalf("expected empty cookie for whitespace, got %q", got)
+	}
+
+	// Type helper mappings (RegionCode, SlotName, SimcSlotForInventoryType, RedundancySlotForInventoryType).
+	for code, want := range map[int]string{1: "us", 2: "kr", 3: "eu", 4: "tw", 99: "us"} {
+		if got := RegionCode(code); got != want {
+			t.Fatalf("RegionCode(%d) = %q, want %q", code, got, want)
+		}
+	}
+	for _, slot := range []int{
+		SlotHead, SlotNeck, SlotShoulders, SlotChest, SlotWaist, SlotLegs, SlotFeet,
+		SlotWrist, SlotHands, SlotRing1, SlotRing2, SlotTrinket1, SlotTrinket2, SlotBack,
+		SlotMainHand, SlotOffHand,
+	} {
+		if SlotName(slot) == "" {
+			t.Fatalf("expected non-empty SlotName for %d", slot)
+		}
+	}
+	if SlotName(999) != "" {
+		t.Fatalf("expected empty SlotName for unknown slot")
+	}
+	for _, inv := range []int{
+		InvHead, InvNeck, InvShoulders, InvChest, InvChest2, InvWaist, InvLegs, InvFeet,
+		InvWrist, InvHands, InvFinger, InvTrinket, InvBack, InvTwoHand, InvRanged, InvRanged2,
+		InvMainHand, InvOneHand, InvOffHand, InvOffHand2, InvHeldInOffHand,
+	} {
+		if SimcSlotForInventoryType(inv) == "" {
+			t.Fatalf("expected SimcSlotForInventoryType(%d) non-empty", inv)
+		}
+		if _, ok := RedundancySlotForInventoryType(inv); !ok {
+			t.Fatalf("expected RedundancySlotForInventoryType(%d) ok", inv)
+		}
+	}
+	if _, ok := RedundancySlotForInventoryType(InvShirt); ok {
+		t.Fatalf("expected shirt to have no redundancy slot")
+	}
+
+	// SpecRoleByID covers tank, heal, spell, and attack.
+	if SpecRoleByID(73) != "tank" || SpecRoleByID(270) != "heal" || SpecRoleByID(62) != "spell" || SpecRoleByID(71) != "attack" {
+		t.Fatalf("unexpected SpecRoleByID mapping")
+	}
+}
+
+func TestTalentResolver_SecurityAndFallback(t *testing.T) {
+	ctx := context.Background()
+	rioHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/redirect":
+			http.Redirect(w, r, "https://evil.example/steal", http.StatusFound)
+		case r.URL.Path == "/token":
+			w.Write([]byte(`{"access_token":"tok123","expires_in":3600}`))
+		case strings.Contains(r.URL.Path, "/specializations"):
+			w.WriteHeader(http.StatusInternalServerError)
+		case strings.HasPrefix(r.URL.Path, "/api/v1/characters/profile"):
+			rioHits++
+			w.Write([]byte(`{"talentLoadout":{"loadout_text":"RIO_FALLBACK_HASH"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	resolver := NewTalentResolver(srv.Client(), srv.URL, "cid", "csec")
+	resolver.bnetOAuthURL = srv.URL + "/token"
+	resolver.bnetAPIBaseURL = srv.URL
+
+	// SSRF invalid region is rejected before hitting network.
+	if _, err := resolver.ResolveBattleNet(ctx, "evil.example?", "illidan", "Arthas"); err == nil {
+		t.Fatalf("expected SSRF region to be rejected")
+	}
+
+	// Battle.net 500 cleanly falls back to Raider.IO.
+	code, src, err := resolver.Resolve(ctx, "us", "illidan", "Arthas")
+	if err != nil || code != "RIO_FALLBACK_HASH" || src != "raiderio" || rioHits != 1 {
+		t.Fatalf("expected Raider.IO fallback, got code=%q src=%q hits=%d err=%v", code, src, rioHits, err)
+	}
+
+	// Redirect on Battle.net OAuth is rejected (never follows redirect with credentials).
+	resolver.bnetToken = ""
+	resolver.bnetOAuthURL = srv.URL + "/redirect"
+	if _, err := resolver.ResolveBattleNet(ctx, "us", "illidan", "Arthas"); err == nil {
+		t.Fatalf("expected redirect to be rejected on OAuth endpoint")
+	}
+}
+
 

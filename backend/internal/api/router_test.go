@@ -37,7 +37,16 @@ func setupTestAPI(t *testing.T, simcScript string) (*httptest.Server, *db.Store,
 	}))
 
 	wtMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
+		switch {
+		case strings.Contains(r.URL.Path, "static-enUS"):
+			w.Write([]byte(`{"rawRealms":[],"rawCurrencies":[],"rawItems":[]}`))
+		case strings.Contains(r.URL.Path, "item-enUS"):
+			w.Write([]byte(`{"names":[],"rawItems":[],"rawItemBonuses":[],"itemBonusListGroups":{},"limitCategories":{},"itemStrings":[]}`))
+		case strings.Contains(r.URL.Path, "/forbiddenuser/"):
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 
 	cfg := config.Config{
@@ -362,6 +371,188 @@ func TestAPI_HealthProbeCaching(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	if len(lines) != 1 {
 		t.Fatalf("expected simc version probe to be cached across 3 health checks, ran %d times", len(lines))
+	}
+}
+
+func TestAPI_ValidationEndpointsCancelAndTalentFallbacks(t *testing.T) {
+	// Mock simc script that:
+	// - rejects BAD_HASH with a talent error, accepts GOOD_NODE_TALENTS or class_talents,
+	// - returns spell_query talent definitions,
+	// - sleeps briefly on actual sim runs so /cancel can race cleanly.
+	script := `#!/bin/sh
+if [ "$1" = "display_build=1" ]; then
+  echo "SimulationCraft 1200-01"
+  exit 0
+fi
+if echo "$1" | grep -q '^spell_query='; then
+  cat <<'EOF'
+Name     : Mortal Strike
+Entry    : 1001
+Node     : 501
+Spell    : 12294
+Max Rank : 1
+Tree     : spec (2)
+Spec     : Arms (71)
+
+Name     : Impale
+Entry    : 1002
+Node     : 502
+Spell    : 383155
+Max Rank : 1
+Tree     : class (1)
+EOF
+  exit 0
+fi
+if grep -q 'talents=STALE_BAD_HASH' "$1"; then
+  echo "Error: Invalid talent hash" >&2
+  exit 81
+fi
+if grep -q '^json2=' "$1"; then
+  sleep 0.4
+  JSON_OUT=$(grep '^json2=' "$1" | head -n1 | cut -d= -f2-)
+  echo '{"sim":{"players":[{"name":"Arthas","collected_data":{"dps":{"mean":90000}}}],"profilesets":{"results":[]}}}' > "$JSON_OUT"
+  exit 0
+fi
+exit 0
+`
+	ts, _, cleanup := setupTestAPI(t, script)
+	defer cleanup()
+
+	// 1. GET /api/upgrade-rules
+	rulesResp, err := http.Get(ts.URL + "/api/upgrade-rules")
+	if err != nil || rulesResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/upgrade-rules failed: %v err=%v", rulesResp, err)
+	}
+	_ = rulesResp.Body.Close()
+
+	// 2. GET /api/sims/nonexistent & POST /api/sims/nonexistent/cancel -> 404
+	notFoundGet, _ := http.Get(ts.URL + "/api/sims/does-not-exist")
+	if notFoundGet.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on missing job get, got %d", notFoundGet.StatusCode)
+	}
+	_ = notFoundGet.Body.Close()
+
+	notFoundCancel, _ := http.Post(ts.URL+"/api/sims/does-not-exist/cancel", "application/json", nil)
+	if notFoundCancel.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on missing job cancel, got %d", notFoundCancel.StatusCode)
+	}
+	_ = notFoundCancel.Body.Close()
+
+	// 3. POST /api/wowthing/user -> 404 USER_NOT_FOUND & 401 AUTH_FORBIDDEN from wtMock
+	wtNotFound, _ := http.Post(ts.URL+"/api/wowthing/user", "application/json", strings.NewReader(`{"username":"missinguser"}`))
+	if wtNotFound.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing wowthing user, got %d", wtNotFound.StatusCode)
+	}
+	_ = wtNotFound.Body.Close()
+
+	wtForbidden, _ := http.Post(ts.URL+"/api/wowthing/user", "application/json", strings.NewReader(`{"username":"forbiddenuser","sessionCookie":"badtoken"}`))
+	if wtForbidden.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for forbidden private wowthing user, got %d", wtForbidden.StatusCode)
+	}
+	_ = wtForbidden.Body.Close()
+
+	// 4. POST /api/sims validation guards: no equipped gear, invalid mode, qe-live for non-healer, tank DungeonSlice.
+	baseChar := wowthing.CharacterProfile{
+		ID: 1, Name: "Arthas", RealmName: "Illidan", RealmSlug: "illidan", Region: "us",
+		Level: 90, ClassID: 1, ClassSlug: "warrior", RaceSlug: "human", ActiveSpecID: 71, SpecSlug: "arms", Role: "tank",
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead: {InstanceID: "eq-1", Source: "equipped", Slot: wowthing.SlotHead, ItemID: 200001, Name: "Helm", ItemLevel: 300, InventoryType: wowthing.InvHead, ClassID: 4, SubclassID: 4},
+		},
+	}
+	noGearChar := baseChar
+	noGearChar.EquippedItems = nil
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"no equipped gear", map[string]any{"character": noGearChar, "mode": "existing"}},
+		{"invalid mode", map[string]any{"character": baseChar, "mode": "free-mythic"}},
+		{"qe-live non-healer", map[string]any{"character": baseChar, "mode": "existing", "settings": map[string]any{"engine": "qe-live"}}},
+		{"tank dungeon slice", map[string]any{"character": baseChar, "mode": "existing", "settings": map[string]any{"fightStyle": "DungeonSlice"}}},
+	} {
+		raw, _ := json.Marshal(tc.body)
+		resp, err := http.Post(ts.URL+"/api/sims", "application/json", bytes.NewReader(raw))
+		if err != nil || resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %v err=%v", tc.name, resp, err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	// 5. Stale wowthing talent hash triggers refresh via Raider.IO (or node conversion / default fallback).
+	staleChar := baseChar
+	staleChar.Role = "attack"
+	staleChar.TalentLoadoutCode = "STALE_BAD_HASH"
+	staleChar.TalentSource = "wowthing"
+	staleChar.TalentNodes = []wowthing.TalentNode{
+		{NodeID: 501, Rank: 1, SpellID: 12294},
+		{NodeID: 502, Rank: 1, SpellID: 383155},
+	}
+	prepRaw, _ := json.Marshal(map[string]any{"character": staleChar})
+	prepResp, err := http.Post(ts.URL+"/api/character/prepare", "application/json", bytes.NewReader(prepRaw))
+	if err != nil || prepResp.StatusCode != http.StatusOK {
+		t.Fatalf("prepare stale hash failed: %v err=%v", prepResp, err)
+	}
+	var prepOut struct {
+		Character wowthing.CharacterProfile `json:"character"`
+	}
+	_ = json.NewDecoder(prepResp.Body).Decode(&prepOut)
+	_ = prepResp.Body.Close()
+	if prepOut.Character.TalentLoadoutCode != "CcE_API_FALLBACK" || prepOut.Character.TalentSource != "raiderio" {
+		t.Fatalf("expected Raider.IO refresh for stale wowthing hash, got code=%q source=%q",
+			prepOut.Character.TalentLoadoutCode, prepOut.Character.TalentSource)
+	}
+
+	// 6. Stale non-wowthing hash converts raw TalentNodes via spell_query -> class_talents / spec_talents!
+	staleArmoryChar := staleChar
+	staleArmoryChar.TalentSource = "battlenet"
+	prepNodeRaw, _ := json.Marshal(map[string]any{"character": staleArmoryChar})
+	prepNodeResp, err := http.Post(ts.URL+"/api/character/prepare", "application/json", bytes.NewReader(prepNodeRaw))
+	if err != nil || prepNodeResp.StatusCode != http.StatusOK {
+		t.Fatalf("prepare node conversion failed: %v err=%v", prepNodeResp, err)
+	}
+	var prepNodeOut struct {
+		Character wowthing.CharacterProfile `json:"character"`
+		RawSimc   string                    `json:"rawSimc"`
+	}
+	_ = json.NewDecoder(prepNodeResp.Body).Decode(&prepNodeOut)
+	_ = prepNodeResp.Body.Close()
+	if prepNodeOut.Character.TalentSource != "wowthing-nodes" ||
+		!strings.Contains(prepNodeOut.RawSimc, "class_talents=1002:1") ||
+		!strings.Contains(prepNodeOut.RawSimc, "spec_talents=1001:1") {
+		t.Fatalf("expected converted wowthing-nodes talents, got source=%q simc=\n%s",
+			prepNodeOut.Character.TalentSource, prepNodeOut.RawSimc)
+	}
+
+	// 7. Create a slow sim and cancel it via POST /api/sims/{id}/cancel.
+	simBody, _ := json.Marshal(map[string]any{
+		"character": prepOut.Character,
+		"mode":      "existing",
+		"settings":  simc.DefaultSimSettings(),
+	})
+	createResp, err := http.Post(ts.URL+"/api/sims", "application/json", bytes.NewReader(simBody))
+	if err != nil || createResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("create slow sim failed: %v err=%v", createResp, err)
+	}
+	var created struct {
+		Job db.SimJob `json:"job"`
+	}
+	_ = json.NewDecoder(createResp.Body).Decode(&created)
+	_ = createResp.Body.Close()
+
+	cancelResp, err := http.Post(ts.URL+"/api/sims/"+created.Job.ID+"/cancel", "application/json", nil)
+	if err != nil || cancelResp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel sim failed: %v err=%v", cancelResp, err)
+	}
+	_ = cancelResp.Body.Close()
+
+	pollResp, _ := http.Get(ts.URL + "/api/sims/" + created.Job.ID)
+	var polled struct {
+		Job db.SimJob `json:"job"`
+	}
+	_ = json.NewDecoder(pollResp.Body).Decode(&polled)
+	_ = pollResp.Body.Close()
+	if polled.Job.Status != db.JobStatusCancelled {
+		t.Fatalf("expected cancelled status, got %q", polled.Job.Status)
 	}
 }
 

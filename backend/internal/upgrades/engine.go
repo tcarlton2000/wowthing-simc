@@ -1,7 +1,6 @@
 package upgrades
 
 import (
-	"fmt"
 	"math"
 	"sort"
 
@@ -632,10 +631,5 @@ func replaceUpgradeBonusID(bonusIDs []int, upg *wowthing.UpgradeInfo, targetRank
 		out = append(out, newBonusID)
 	}
 	return out
-}
-
-// FormatGold formats an integer gold amount cleanly (e.g. 1250 -> "1,250g").
-func FormatGold(gold int64) string {
-	return fmt.Sprintf("%dg", gold)
 }
 

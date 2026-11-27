@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	// MinCharacterArrayLen is the minimum expected positional array length from ApiUserCharacterConverter.cs (54).
+	// MinCharacterArrayLen is the minimum expected positional array length from ApiUserCharacterConverter.cs (53).
 	MinCharacterArrayLen = 53
 
 	// ItemBonusType constants from wowthing-again item-bonus-type.ts.
