@@ -133,14 +133,36 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]SimJob, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 25
 	}
+	jobs, _, err := s.ListJobsPage(ctx, limit, 0)
+	return jobs, err
+}
+
+// ListJobsPage returns a paginated slice of simulation jobs ordered newest first (omitting large result_json blobs)
+// along with the total count of all simulation jobs in SQLite.
+func (s *Store) ListJobsPage(ctx context.Context, limit, offset int) ([]SimJob, int, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := s.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sim_jobs`).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count jobs: %w", err)
+	}
+
 	rows, err := s.sqlDB.QueryContext(ctx, `
 		SELECT id, character_name, realm_slug, region, spec_name, upgrade_mode,
 		       status, stage, progress_pct, total_combinations, settings_json,
 		       '' AS result_json, error_message, created_at, updated_at, completed_at
-		FROM sim_jobs ORDER BY created_at DESC, rowid DESC LIMIT ?
-	`, limit)
+		FROM sim_jobs ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?
+	`, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("list jobs: %w", err)
+		return nil, 0, fmt.Errorf("list jobs: %w", err)
 	}
 	defer rows.Close()
 
@@ -148,14 +170,14 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]SimJob, error) {
 	for rows.Next() {
 		job, err := scanJob(rows)
 		if err != nil {
-			return nil, fmt.Errorf("scan job: %w", err)
+			return nil, 0, fmt.Errorf("scan job: %w", err)
 		}
 		jobs = append(jobs, *job)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate jobs: %w", err)
+		return nil, 0, fmt.Errorf("iterate jobs: %w", err)
 	}
-	return jobs, nil
+	return jobs, total, nil
 }
 
 // MarkInterruptedJobsFailed marks any leftover running/queued jobs as failed on startup.

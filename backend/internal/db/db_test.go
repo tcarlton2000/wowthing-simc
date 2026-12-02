@@ -122,6 +122,16 @@ func TestStore_MetadataUpgradeRulesAndJobLifecycle(t *testing.T) {
 		}
 	}
 
+	// ListJobsPage supports limit/offset pagination and returns total row count.
+	page1, total, err := store.ListJobsPage(ctx, 2, 0)
+	if err != nil || total != 3 || len(page1) != 2 || page1[0].ID != "j3" || page1[1].ID != "j2" {
+		t.Fatalf("unexpected ListJobsPage(2, 0): len=%d total=%d err=%v jobs=%+v", len(page1), total, err, page1)
+	}
+	page2, total2, err := store.ListJobsPage(ctx, 2, 2)
+	if err != nil || total2 != 3 || len(page2) != 1 || page2[0].ID != "j1" {
+		t.Fatalf("unexpected ListJobsPage(2, 2): len=%d total=%d err=%v jobs=%+v", len(page2), total2, err, page2)
+	}
+
 	// Nil store Close is safe.
 	var nilStore *Store
 	if err := nilStore.Close(); err != nil {

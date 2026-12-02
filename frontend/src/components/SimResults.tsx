@@ -95,30 +95,75 @@ interface SimResultsProps {
   job: SimJob | null;
   result: OptimizationResult | null;
   history: SimJob[];
+  historyPage?: number;
+  historyPageSize?: number;
+  historyTotal?: number;
+  historyLoading?: boolean;
   characters?: CharacterProfile[];
   runningJobId?: string | null;
   cancelling?: boolean;
   onCancel: (id: string) => void;
   onSelectHistory: (id: string) => void;
+  onHistoryPageChange?: (page: number) => void;
+  onHistoryPageSizeChange?: (pageSize: number) => void;
 }
+
+const HISTORY_PAGE_SIZE_OPTIONS = [10, 25, 50];
 
 export function SimResults({
   sectionRef,
   job,
   result,
   history,
+  historyPage = 1,
+  historyPageSize = 10,
+  historyTotal,
+  historyLoading = false,
   characters = [],
   runningJobId = null,
   cancelling = false,
   onCancel,
   onSelectHistory,
+  onHistoryPageChange,
+  onHistoryPageSizeChange,
 }: SimResultsProps) {
   const [copyFeedback, setCopyFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [localPage, setLocalPage] = useState(1);
+  const [localPageSize, setLocalPageSize] = useState(10);
   const copyTimerRef = useRef<number | null>(null);
 
   const isActive = Boolean(job && (job.status === 'queued' || job.status === 'running'));
   const hasOtherRunningJob = Boolean(runningJobId && job?.id !== runningJobId);
+
+  const serverPaged = typeof onHistoryPageChange === 'function' && historyTotal !== undefined;
+  const effectivePageSize = serverPaged ? historyPageSize : localPageSize;
+  const totalHistoryCount = serverPaged ? historyTotal : history.length;
+  const totalPages = Math.max(1, Math.ceil(totalHistoryCount / effectivePageSize));
+  const currentPage = Math.min(Math.max(1, serverPaged ? historyPage : localPage), totalPages);
+  const displayedHistory = serverPaged
+    ? history
+    : history.slice((currentPage - 1) * effectivePageSize, currentPage * effectivePageSize);
+  const rangeStart = totalHistoryCount === 0 ? 0 : (currentPage - 1) * effectivePageSize + 1;
+  const rangeEnd = Math.min(totalHistoryCount, (currentPage - 1) * effectivePageSize + displayedHistory.length);
+
+  const goToPage = (nextPage: number) => {
+    const clamped = Math.min(Math.max(1, nextPage), totalPages);
+    if (serverPaged) {
+      onHistoryPageChange(clamped);
+    } else {
+      setLocalPage(clamped);
+    }
+  };
+
+  const changePageSize = (nextSize: number) => {
+    if (serverPaged && onHistoryPageSizeChange) {
+      onHistoryPageSizeChange(nextSize);
+    } else {
+      setLocalPageSize(nextSize);
+      setLocalPage(1);
+    }
+  };
 
   useEffect(() => {
     setCopyFeedback(null);
@@ -573,10 +618,16 @@ export function SimResults({
         </div>
       )}
 
-      {history.length > 0 && (
+      {(totalHistoryCount > 0 || history.length > 0) && (
         <div style={{ marginTop: 18 }}>
           <h3 id="sim-history-heading">Recent Local Simulations</h3>
-          <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="sim-history-heading">
+          <div
+            className="table-wrap"
+            tabIndex={0}
+            role="region"
+            aria-labelledby="sim-history-heading"
+            aria-busy={historyLoading}
+          >
             <table>
               <caption className="sr-only">Recent local simulations</caption>
               <thead>
@@ -591,7 +642,7 @@ export function SimResults({
                 </tr>
               </thead>
               <tbody>
-                {history.map((h) => {
+                {displayedHistory.map((h) => {
                   const isViewed = job?.id === h.id;
                   const shortId = h.id.slice(0, 6);
                   const classId = resolveJobClassId(h, characters);
@@ -625,6 +676,47 @@ export function SimResults({
               </tbody>
             </table>
           </div>
+
+          <nav className="pagination-bar" aria-label="Recent local simulations pagination">
+            <span className="small-muted" role="status" aria-live="polite">
+              Showing <strong>{rangeStart}–{rangeEnd}</strong> of <strong>{totalHistoryCount}</strong>
+              {historyLoading ? ' · Loading…' : ''}
+            </span>
+            <div className="pagination-controls">
+              <label htmlFor="sim-history-page-size" className="small-muted">
+                Per page
+              </label>
+              <select
+                id="sim-history-page-size"
+                value={effectivePageSize}
+                disabled={historyLoading}
+                onChange={(e) => changePageSize(Number(e.target.value))}
+              >
+                {HISTORY_PAGE_SIZE_OPTIONS.map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={historyLoading || currentPage <= 1}
+                onClick={() => goToPage(currentPage - 1)}
+              >
+                Previous
+              </button>
+              <span className="small-muted">
+                Page <strong>{currentPage}</strong> of <strong>{totalPages}</strong>
+              </span>
+              <button
+                type="button"
+                disabled={historyLoading || currentPage >= totalPages}
+                onClick={() => goToPage(currentPage + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </nav>
         </div>
       )}
     </section>

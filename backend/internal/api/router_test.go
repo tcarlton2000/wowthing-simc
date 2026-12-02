@@ -309,19 +309,54 @@ exit 0
 	if err := store.CompleteJob(ctx, doneJob.ID, `{"baselineDps":123456,"winning":{"candidateId":"baseline","meanDps":123456}}`, 10); err != nil {
 		t.Fatalf("CompleteJob: %v", err)
 	}
-	listResp, err := http.Get(ts.URL + "/api/sims")
+	// Seed two additional completed jobs so we can verify GET /api/sims pagination.
+	for _, extraID := range []string{"done-job-2", "done-job-3"} {
+		extra := db.SimJob{
+			ID: extraID, CharacterName: "Arthas", RealmSlug: "illidan", Region: "us",
+			SpecName: "Arms", UpgradeMode: "existing", Status: db.JobStatusCompleted,
+			Stage: "done", ProgressPct: 100, TotalCombinations: 5, SettingsJSON: "{}",
+		}
+		if err := store.CreateJob(ctx, extra); err != nil {
+			t.Fatalf("CreateJob %s: %v", extraID, err)
+		}
+	}
+	listResp, err := http.Get(ts.URL + "/api/sims?page=1&pageSize=2")
 	if err != nil || listResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/sims failed: %v err=%v", listResp, err)
 	}
 	var listed struct {
-		Jobs []db.SimJob `json:"jobs"`
+		Jobs       []db.SimJob `json:"jobs"`
+		Total      int         `json:"total"`
+		Page       int         `json:"page"`
+		PageSize   int         `json:"pageSize"`
+		TotalPages int         `json:"totalPages"`
 	}
 	_ = json.NewDecoder(listResp.Body).Decode(&listed)
 	_ = listResp.Body.Close()
+	if listed.Total < 3 || len(listed.Jobs) != 2 || listed.Page != 1 || listed.PageSize != 2 || listed.TotalPages < 2 {
+		t.Fatalf("unexpected paginated GET /api/sims page 1: %+v", listed)
+	}
 	for _, j := range listed.Jobs {
 		if j.ResultJSON != "" {
 			t.Fatalf("expected ListJobs to omit resultJson, got %d bytes on %s", len(j.ResultJSON), j.ID)
 		}
+	}
+
+	// Out-of-range page clamps cleanly to the last page.
+	lastResp, err := http.Get(ts.URL + "/api/sims?page=99&pageSize=2")
+	if err != nil || lastResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sims?page=99 failed: %v err=%v", lastResp, err)
+	}
+	var lastListed struct {
+		Jobs       []db.SimJob `json:"jobs"`
+		Total      int         `json:"total"`
+		Page       int         `json:"page"`
+		TotalPages int         `json:"totalPages"`
+	}
+	_ = json.NewDecoder(lastResp.Body).Decode(&lastListed)
+	_ = lastResp.Body.Close()
+	if lastListed.Page != lastListed.TotalPages || len(lastListed.Jobs) == 0 {
+		t.Fatalf("expected out-of-range page to clamp to last page, got %+v", lastListed)
 	}
 
 	getResp, err := http.Get(ts.URL + "/api/sims/" + doneJob.ID)

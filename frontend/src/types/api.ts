@@ -301,3 +301,11 @@ export interface SimJobDetailResponse {
   result?: OptimizationResult;
 }
 
+export interface SimJobListResponse {
+  jobs: SimJob[];
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
+}
+

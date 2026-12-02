@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiClientError } from './api/client';
 import { CharacterOverview } from './components/CharacterOverview';
 import { ProfileLoader } from './components/ProfileLoader';
@@ -80,12 +80,20 @@ export function App() {
   const [activeJob, setActiveJob] = useState<SimJob | null>(null);
   const [activeResult, setActiveResult] = useState<OptimizationResult | null>(null);
   const [history, setHistory] = useState<SimJob[]>([]);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPageSize, setHistoryPageSize] = useState(10);
+  const [historyTotal, setHistoryTotal] = useState<number | undefined>(undefined);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [statusAnnouncement, setStatusAnnouncement] = useState('');
 
   const prepareAbortRef = useRef<AbortController | null>(null);
   const prepareSeqRef = useRef(0);
   const historyAbortRef = useRef<AbortController | null>(null);
   const historySeqRef = useRef(0);
+  const historyListAbortRef = useRef<AbortController | null>(null);
+  const historyListSeqRef = useRef(0);
+  const historyPageRef = useRef(1);
+  const historyPageSizeRef = useRef(10);
   const resultsRef = useRef<HTMLElement | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
 
@@ -94,23 +102,52 @@ export function App() {
   }, [activeJob?.id]);
 
   useEffect(() => {
-    api.getHealth().then(setHealth).catch(() => setHealth({ status: 'degraded', dbOk: false, simcOk: false }));
-    api.getUpgradeRules().then(setRules).catch(() => {});
-    api
-      .listSims()
-      .then((r) => {
-        setHistory(r.jobs);
+    historyPageRef.current = historyPage;
+  }, [historyPage]);
+
+  useEffect(() => {
+    historyPageSizeRef.current = historyPageSize;
+  }, [historyPageSize]);
+
+  const loadHistoryPage = useCallback(async (page: number, pageSize: number, detectLive = false) => {
+    historyListAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyListAbortRef.current = controller;
+    const seq = ++historyListSeqRef.current;
+
+    setHistoryLoading(true);
+    try {
+      const r = await api.listSims({ page, pageSize, signal: controller.signal });
+      if (seq !== historyListSeqRef.current) return;
+      setHistory(r.jobs);
+      setHistoryTotal(r.total);
+      setHistoryPage(r.page ?? page);
+      setHistoryPageSize(r.pageSize ?? pageSize);
+      if (detectLive) {
         const live = r.jobs.find((j) => isJobActive(j));
         if (live) {
           setRunningJobId(live.id);
         }
-      })
-      .catch(() => {});
+      }
+    } catch (err) {
+      if (isAbortError(err)) return;
+    } finally {
+      if (seq === historyListSeqRef.current) {
+        setHistoryLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    api.getHealth().then(setHealth).catch(() => setHealth({ status: 'degraded', dbOk: false, simcOk: false }));
+    api.getUpgradeRules().then(setRules).catch(() => {});
+    void loadHistoryPage(1, 10, true);
     return () => {
       prepareAbortRef.current?.abort();
       historyAbortRef.current?.abort();
+      historyListAbortRef.current?.abort();
     };
-  }, []);
+  }, [loadHistoryPage]);
 
   // Poll the actively running simulation independently of whichever historical result the user is viewing,
   // so clicking "View" on an older simulation never detaches live progress tracking or unlocks duplicate sims.
@@ -129,8 +166,13 @@ export function App() {
 
         setHistory((prev) => {
           const exists = prev.some((h) => h.id === detail.job.id);
-          if (!exists) return [detail.job, ...prev];
-          return prev.map((h) => (h.id === detail.job.id ? detail.job : h));
+          if (exists) {
+            return prev.map((h) => (h.id === detail.job.id ? detail.job : h));
+          }
+          if (historyPageRef.current === 1) {
+            return [detail.job, ...prev].slice(0, historyPageSizeRef.current);
+          }
+          return prev;
         });
 
         if (activeJobIdRef.current === detail.job.id) {
@@ -158,7 +200,7 @@ export function App() {
               ? `Simulation cancelled for ${detail.job.characterName}.`
               : `Simulation failed for ${detail.job.characterName}: ${detail.job.errorMessage || 'unknown error'}.`
           );
-          api.listSims().then((r) => setHistory(r.jobs)).catch(() => {});
+          void loadHistoryPage(historyPageRef.current, historyPageSizeRef.current);
           return;
         }
       } catch {
@@ -177,7 +219,7 @@ export function App() {
         window.clearTimeout(timerId);
       }
     };
-  }, [runningJobId]);
+  }, [runningJobId, loadHistoryPage]);
 
   const isAbortError = (err: unknown): boolean =>
     err instanceof DOMException && err.name === 'AbortError';
@@ -339,7 +381,7 @@ export function App() {
       }
       setStatusAnnouncement(`Started local simulation for ${job.characterName} (${job.specName}).`);
       scrollToResults();
-      api.listSims().then((r) => setHistory(r.jobs)).catch(() => {});
+      void loadHistoryPage(1, historyPageSizeRef.current);
     } catch (err) {
       setSimError(err instanceof ApiClientError ? err.message : 'Failed to start simulation.');
     } finally {
@@ -360,7 +402,7 @@ export function App() {
         setRunningJobId(null);
       }
       setStatusAnnouncement(`Cancelled simulation for ${detail.job.characterName}.`);
-      api.listSims().then((r) => setHistory(r.jobs)).catch(() => {});
+      void loadHistoryPage(historyPageRef.current, historyPageSizeRef.current);
     } catch (err) {
       setSimError(err instanceof ApiClientError ? err.message : 'Failed to cancel simulation.');
     } finally {
@@ -517,17 +559,27 @@ export function App() {
           </>
         )}
 
-        {(activeJob || history.length > 0) && (
+        {(activeJob || history.length > 0 || (historyTotal ?? 0) > 0) && (
           <SimResults
             sectionRef={resultsRef}
             job={activeJob}
             result={activeResult}
             history={history}
+            historyPage={historyPage}
+            historyPageSize={historyPageSize}
+            historyTotal={historyTotal}
+            historyLoading={historyLoading}
             characters={userData?.characters}
             runningJobId={runningJobId}
             cancelling={Boolean(activeJob && cancellingJobId === activeJob.id)}
             onCancel={handleCancelSim}
             onSelectHistory={handleSelectHistory}
+            onHistoryPageChange={(nextPage) => {
+              void loadHistoryPage(nextPage, historyPageSizeRef.current);
+            }}
+            onHistoryPageSizeChange={(nextSize) => {
+              void loadHistoryPage(1, nextSize);
+            }}
           />
         )}
       </main>

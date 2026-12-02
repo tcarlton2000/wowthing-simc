@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -518,15 +519,59 @@ func (s *Server) executeSimJob(
 }
 
 func (s *Server) handleListSims(w http.ResponseWriter, r *http.Request) {
-	jobs, err := s.store.ListJobs(r.Context(), 25)
+	q := r.URL.Query()
+	page := 1
+	if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+		if parsed, err := strconv.Atoi(rawPage); err == nil && parsed > 0 {
+			page = parsed
+		}
+	}
+	pageSize := 10
+	rawSize := strings.TrimSpace(q.Get("pageSize"))
+	if rawSize == "" {
+		rawSize = strings.TrimSpace(q.Get("limit"))
+	}
+	if rawSize != "" {
+		if parsed, err := strconv.Atoi(rawSize); err == nil && parsed > 0 {
+			pageSize = parsed
+		}
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	offset := (page - 1) * pageSize
+	jobs, total, err := s.store.ListJobsPage(r.Context(), pageSize, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
 		return
 	}
+
+	totalPages := 1
+	if total > 0 {
+		totalPages = (total + pageSize - 1) / pageSize
+		if page > totalPages {
+			page = totalPages
+			offset = (page - 1) * pageSize
+			jobs, total, err = s.store.ListJobsPage(r.Context(), pageSize, offset)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+				return
+			}
+			totalPages = (total + pageSize - 1) / pageSize
+		}
+	}
+
 	if jobs == nil {
 		jobs = []db.SimJob{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jobs":       jobs,
+		"total":      total,
+		"page":       page,
+		"pageSize":   pageSize,
+		"totalPages": totalPages,
+	})
 }
 
 func (s *Server) handleGetSim(w http.ResponseWriter, r *http.Request) {

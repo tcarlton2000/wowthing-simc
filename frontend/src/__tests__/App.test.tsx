@@ -856,6 +856,80 @@ describe('Batch 3 UX & accessibility regressions', () => {
     expect(getCardOrder()[0]).toContain('Bryn');
     expect(getCardOrder()[1]).toContain('Zara');
   });
+
+  it('paginates Recent Local Simulations in both client-side fallback and server-backed modes', () => {
+    const makeJob = (n: number): SimJob => ({
+      id: `sim-${n}`,
+      characterName: `Hero${n}`,
+      realmSlug: 'illidan',
+      region: 'us',
+      specName: 'Assassination',
+      upgradeMode: 'gold-only',
+      status: 'completed',
+      stage: 'done',
+      progressPct: 100,
+      totalCombinations: 10 + n,
+      settingsJson: '{}',
+      createdAt: 1700000000 + n,
+      updatedAt: 1700000005 + n,
+    });
+
+    // 1. Client-side fallback when onHistoryPageChange is omitted: 12 items split into 10 + 2.
+    const twelveJobs = Array.from({ length: 12 }, (_, idx) => makeJob(idx + 1));
+    const { unmount } = render(
+      <SimResults
+        job={null}
+        result={null}
+        history={twelveJobs}
+        onCancel={vi.fn()}
+        onSelectHistory={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Hero1')).toBeInTheDocument();
+    expect(screen.getByText('Hero10')).toBeInTheDocument();
+    expect(screen.queryByText('Hero11')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Hero11')).toBeInTheDocument();
+    expect(screen.getByText('Hero12')).toBeInTheDocument();
+    expect(screen.queryByText('Hero1')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeEnabled();
+
+    // Switching page size to 25 resets to page 1 and displays all 12 rows.
+    fireEvent.change(screen.getByLabelText(/Per page/i), { target: { value: '25' } });
+    expect(screen.getByText('Hero1')).toBeInTheDocument();
+    expect(screen.getByText('Hero12')).toBeInTheDocument();
+    unmount();
+
+    // 2. Server-backed pagination mode invokes callbacks with requested page and pageSize.
+    const onPageChange = vi.fn();
+    const onPageSizeChange = vi.fn();
+    render(
+      <SimResults
+        job={null}
+        result={null}
+        history={twelveJobs.slice(0, 10)}
+        historyPage={1}
+        historyPageSize={10}
+        historyTotal={35}
+        onCancel={vi.fn()}
+        onSelectHistory={vi.fn()}
+        onHistoryPageChange={onPageChange}
+        onHistoryPageSizeChange={onPageSizeChange}
+      />
+    );
+
+    expect(screen.getByText(/Showing/i)).toHaveTextContent('Showing 1–10 of 35');
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(onPageChange).toHaveBeenCalledWith(2);
+
+    fireEvent.change(screen.getByLabelText(/Per page/i), { target: { value: '25' } });
+    expect(onPageSizeChange).toHaveBeenCalledWith(25);
+  });
 });
 
 

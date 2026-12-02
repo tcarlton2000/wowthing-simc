@@ -6,6 +6,7 @@ import type {
   SeasonRules,
   SimJob,
   SimJobDetailResponse,
+  SimJobListResponse,
   SimSettings,
   UpgradeMode,
   UserCharactersResponse,
@@ -92,7 +93,25 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listSims: (signal?: AbortSignal) => requestJSON<{ jobs: SimJob[] }>('/api/sims', { signal }),
+  listSims: (opts?: { page?: number; pageSize?: number; signal?: AbortSignal } | AbortSignal) => {
+    let page: number | undefined;
+    let pageSize: number | undefined;
+    let signal: AbortSignal | undefined;
+    if (opts) {
+      if (opts instanceof AbortSignal) {
+        signal = opts;
+      } else {
+        page = opts.page;
+        pageSize = opts.pageSize;
+        signal = opts.signal;
+      }
+    }
+    const params = new URLSearchParams();
+    if (page && page > 1) params.set('page', String(page));
+    if (pageSize && pageSize !== 10) params.set('pageSize', String(pageSize));
+    const qs = params.toString();
+    return requestJSON<SimJobListResponse>(qs ? `/api/sims?${qs}` : '/api/sims', { signal });
+  },
 
   getSim: (id: string, signal?: AbortSignal) =>
     requestJSON<SimJobDetailResponse>(`/api/sims/${encodeURIComponent(id)}`, { signal }),
