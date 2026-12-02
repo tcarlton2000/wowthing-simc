@@ -260,7 +260,7 @@ describe('<App /> end-to-end state machine', () => {
     // so UI state and submitted charges never desync (CLICK-PATH-001).
     fireEvent.click(screen.getByRole('button', { name: /Andazari/i }));
     await waitFor(() => {
-      expect(screen.getByText(/2\. Andazari/i)).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /2\. Andazari/i })).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByLabelText(/Use Matrix Catalyst charges/i));
@@ -268,7 +268,7 @@ describe('<App /> end-to-end state machine', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /ZeroChargeAlt/i }));
     await waitFor(() => {
-      expect(screen.getByText(/2\. ZeroChargeAlt/i)).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /2\. ZeroChargeAlt/i })).toBeInTheDocument();
     });
     const catToggle = screen.getByLabelText(/Use Matrix Catalyst charges/i);
     expect(catToggle).not.toBeChecked();
@@ -384,7 +384,7 @@ describe('<App /> end-to-end state machine', () => {
     fireEvent.click(screen.getByRole('button', { name: /Load Profile/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/2\. Andazari/i)).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /2\. Andazari/i })).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('button', { name: /View existing simulation for Andazari/i }));

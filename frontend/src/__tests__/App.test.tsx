@@ -627,6 +627,122 @@ describe('Batch 3 UX & accessibility regressions', () => {
     rerender(<RaidbotsExport characterName="Jaina" rawSimc="mage=&quot;Jaina&quot;\n" />);
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
+
+  it('applies WoW class color classes to character names in ProfileLoader and CharacterOverview', () => {
+    const dkChar: CharacterProfile = {
+      id: 7,
+      name: 'Andazari',
+      realmId: 1,
+      realmName: 'Illidan',
+      realmSlug: 'illidan',
+      region: 'us',
+      level: 90,
+      classId: 6,
+      className: 'Death Knight',
+      classSlug: 'deathknight',
+      raceId: 2,
+      raceName: 'Orc',
+      raceSlug: 'orc',
+      faction: 1,
+      activeSpecId: 251,
+      specName: 'Frost',
+      specSlug: 'frost',
+      role: 'attack',
+      equippedItemLevel: 308,
+      gold: 1000,
+      warbankGold: 0,
+      talentLoadoutCode: 'CsP_VALID',
+      talentSource: 'battlenet',
+      equippedItems: {},
+      bagItems: [],
+      highestItemLevel: {},
+      currencies: {},
+      publicMode: false,
+      fetchedAt: new Date().toISOString(),
+    };
+
+    render(
+      <>
+        <ProfileLoader
+          loading={false}
+          error={null}
+          userData={{ username: 'tcarlton', publicMode: false, warbankGold: 0, characters: [dkChar] }}
+          selectedCharId={7}
+          onFetchUser={vi.fn()}
+          onSelectCharacter={vi.fn()}
+        />
+        <CharacterOverview
+          character={dkChar}
+          rules={null}
+          warbandDiscounts={{}}
+          excludedIds={new Set()}
+          onToggleBagItem={vi.fn()}
+          onSelectSpec={vi.fn()}
+        />
+        <SimResults
+          job={{
+            id: 'run-1',
+            characterName: 'Andazari',
+            realmSlug: 'illidan',
+            region: 'us',
+            specName: 'Frost',
+            upgradeMode: 'gold-only',
+            status: 'completed',
+            stage: 'done',
+            progressPct: 100,
+            totalCombinations: 10,
+            settingsJson: '{}',
+            createdAt: 1700000000,
+            updatedAt: 1700000005,
+          }}
+          result={null}
+          history={[
+            {
+              id: 'run-1',
+              characterName: 'Andazari',
+              realmSlug: 'illidan',
+              region: 'us',
+              specName: 'Frost',
+              upgradeMode: 'gold-only',
+              status: 'completed',
+              stage: 'done',
+              progressPct: 100,
+              totalCombinations: 10,
+              settingsJson: '{}',
+              createdAt: 1700000000,
+              updatedAt: 1700000005,
+            },
+            {
+              id: 'run-2',
+              characterName: 'Yoi',
+              realmSlug: 'thunderhorn',
+              region: 'us',
+              specName: 'Assassination',
+              upgradeMode: 'gold-only',
+              status: 'completed',
+              stage: 'done',
+              progressPct: 100,
+              totalCombinations: 250,
+              settingsJson: '{}',
+              createdAt: 1700000001,
+              updatedAt: 1700000006,
+            },
+          ]}
+          characters={[dkChar]}
+          onCancel={vi.fn()}
+          onSelectHistory={vi.fn()}
+        />
+      </>
+    );
+
+    const coloredNames = screen.getAllByText('Andazari');
+    expect(coloredNames).toHaveLength(4);
+    for (const el of coloredNames) {
+      expect(el).toHaveClass('class-6');
+    }
+    // Unique spec fallback colors historical runs even before that character is in the loaded roster.
+    expect(screen.getByText('Yoi')).toHaveClass('class-4');
+  });
 });
 
 

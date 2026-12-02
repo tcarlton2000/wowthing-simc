@@ -523,6 +523,7 @@ export function App() {
             job={activeJob}
             result={activeResult}
             history={history}
+            characters={userData?.characters}
             runningJobId={runningJobId}
             cancelling={Boolean(activeJob && cancellingJobId === activeJob.id)}
             onCancel={handleCancelSim}

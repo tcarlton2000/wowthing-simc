@@ -355,6 +355,21 @@ th {
 .quality-3 { color: var(--rare); }
 .quality-5 { color: #fb923c; }
 
+/* WoW class colors tuned for >= 4.5:1 WCAG AA contrast on dark surfaces */
+.class-1 { color: #c69b6d; }  /* Warrior */
+.class-2 { color: #f48cba; }  /* Paladin */
+.class-3 { color: #aad372; }  /* Hunter */
+.class-4 { color: #fff468; }  /* Rogue */
+.class-5 { color: #ffffff; }  /* Priest */
+.class-6 { color: #f43f5e; }  /* Death Knight */
+.class-7 { color: #3b9eff; }  /* Shaman */
+.class-8 { color: #3fc7eb; }  /* Mage */
+.class-9 { color: #8788ee; }  /* Warlock */
+.class-10 { color: #00ff98; } /* Monk */
+.class-11 { color: #ff7c0a; } /* Druid */
+.class-12 { color: #d46bff; } /* Demon Hunter */
+.class-13 { color: #3eb49b; } /* Evoker */
+
 .mode-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));

@@ -1,6 +1,58 @@
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
-import type { GearSwap, OptimizationResult, RankedLoadout, SimJob } from '../types/api';
+import type { CharacterProfile, GearSwap, OptimizationResult, RankedLoadout, SimJob } from '../types/api';
+
+const UNIQUE_SPEC_TO_CLASS_ID: Record<string, number> = {
+  arms: 1,
+  fury: 1,
+  retribution: 2,
+  'beast mastery': 3,
+  marksmanship: 3,
+  survival: 3,
+  assassination: 4,
+  outlaw: 4,
+  subtlety: 4,
+  discipline: 5,
+  shadow: 5,
+  blood: 6,
+  unholy: 6,
+  elemental: 7,
+  enhancement: 7,
+  arcane: 8,
+  fire: 8,
+  affliction: 9,
+  demonology: 9,
+  destruction: 9,
+  brewmaster: 10,
+  mistweaver: 10,
+  windwalker: 10,
+  balance: 11,
+  feral: 11,
+  guardian: 11,
+  havoc: 12,
+  vengeance: 12,
+  devourer: 12,
+  devastation: 13,
+  preservation: 13,
+  augmentation: 13,
+};
+
+function resolveJobClassId(job: SimJob, characters: CharacterProfile[]): number | null {
+  const name = job.characterName.toLowerCase();
+  const realm = job.realmSlug.toLowerCase();
+  const region = job.region.toLowerCase();
+  const exact = characters.find(
+    (c) =>
+      c.name.toLowerCase() === name &&
+      c.realmSlug.toLowerCase() === realm &&
+      c.region.toLowerCase() === region
+  );
+  if (exact && exact.classId > 0) return exact.classId;
+  const byName = characters.find((c) => c.name.toLowerCase() === name);
+  if (byName && byName.classId > 0) return byName.classId;
+  const specClass = UNIQUE_SPEC_TO_CLASS_ID[job.specName.trim().toLowerCase()];
+  return specClass ?? null;
+}
 
 function formatSwapAction(sw: GearSwap): string {
   const actions: string[] = [];
@@ -43,6 +95,7 @@ interface SimResultsProps {
   job: SimJob | null;
   result: OptimizationResult | null;
   history: SimJob[];
+  characters?: CharacterProfile[];
   runningJobId?: string | null;
   cancelling?: boolean;
   onCancel: (id: string) => void;
@@ -54,6 +107,7 @@ export function SimResults({
   job,
   result,
   history,
+  characters = [],
   runningJobId = null,
   cancelling = false,
   onCancel,
@@ -145,7 +199,15 @@ export function SimResults({
           <div className="actions-bar" style={{ justifyContent: 'space-between' }}>
             <div>
               <strong>
-                {job.characterName} ({job.specName}) — {job.upgradeMode}
+                {(() => {
+                  const classId = resolveJobClassId(job, characters);
+                  return (
+                    <span className={classId ? `class-${classId}` : undefined}>
+                      {job.characterName}
+                    </span>
+                  );
+                })()}{' '}
+                ({job.specName}) — {job.upgradeMode}
               </strong>{' '}
               <span className={`pill ${job.status === 'completed' ? 'ok' : job.status === 'failed' || job.status === 'cancelled' ? 'err' : 'warn'}`}>
                 {job.status}
@@ -532,6 +594,7 @@ export function SimResults({
                 {history.map((h) => {
                   const isViewed = job?.id === h.id;
                   const shortId = h.id.slice(0, 6);
+                  const classId = resolveJobClassId(h, characters);
                   return (
                     <tr
                       key={h.id}
@@ -539,7 +602,10 @@ export function SimResults({
                       aria-current={isViewed ? 'true' : undefined}
                     >
                       <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
-                        {h.characterName}-{h.realmSlug} ({h.specName})
+                        <span className={classId ? `class-${classId}` : undefined}>
+                          {h.characterName}
+                        </span>
+                        -{h.realmSlug} ({h.specName})
                       </th>
                       <td>{h.upgradeMode}</td>
                       <td>{h.status}</td>

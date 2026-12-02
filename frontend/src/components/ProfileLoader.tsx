@@ -280,7 +280,7 @@ export function ProfileLoader({
                     onClick={() => onSelectCharacter(ch)}
                   >
                     <div className="char-name">
-                      {ch.name}{' '}
+                      <span className={`class-${ch.classId}`}>{ch.name}</span>{' '}
                       <span className="small-muted">
                         (ilvl {ch.equippedItemLevel})
                       </span>

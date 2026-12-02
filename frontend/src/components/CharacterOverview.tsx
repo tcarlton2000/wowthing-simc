@@ -48,8 +48,8 @@ export function CharacterOverview({
     <section className="card" aria-labelledby="char-overview-heading" aria-busy={Boolean(switchingSpec)}>
       <div className="form-row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
         <h2 id="char-overview-heading" style={{ margin: 0 }}>
-          2. {character.name} — {character.specName} {character.className} ({character.realmName}-
-          {character.region.toUpperCase()})
+          2. <span className={`class-${character.classId}`}>{character.name}</span> — {character.specName}{' '}
+          {character.className} ({character.realmName}-{character.region.toUpperCase()})
         </h2>
 
         {availableSpecs.length > 0 && (
