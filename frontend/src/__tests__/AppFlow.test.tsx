@@ -256,7 +256,8 @@ describe('<App /> end-to-end state machine', () => {
       expect(screen.getByRole('button', { name: /ZeroChargeAlt/i })).toBeInTheDocument();
     });
 
-    // Select 3-charge main, enable Catalyst, then switch to 0-charge alt -> maxCharges must reset!
+    // Select 3-charge main, enable Catalyst, then switch to 0-charge alt -> Catalyst auto-disables
+    // so UI state and submitted charges never desync (CLICK-PATH-001).
     fireEvent.click(screen.getByRole('button', { name: /Andazari/i }));
     await waitFor(() => {
       expect(screen.getByText(/2\. Andazari/i)).toBeInTheDocument();
@@ -269,8 +270,12 @@ describe('<App /> end-to-end state machine', () => {
     await waitFor(() => {
       expect(screen.getByText(/2\. ZeroChargeAlt/i)).toBeInTheDocument();
     });
-    // Must not keep main's 3 charges on the 0-charge alt (input displays min 1 when 0 available).
+    const catToggle = screen.getByLabelText(/Use Matrix Catalyst charges/i);
+    expect(catToggle).not.toBeChecked();
+    // Explicitly opting back in on a 0-charge alt sets maxCharges=1 and shows the what-if warning.
+    fireEvent.click(catToggle);
     expect(screen.getByLabelText(/Max Charges to Spend/i)).toHaveValue(1);
+    expect(screen.getByText(/What-if mode: exceeds your current 0 charges/i)).toBeInTheDocument();
 
     // Double-click Run Sim -> only 1 POST /api/sims is sent.
     const runBtn = screen.getByRole('button', { name: /Find Best Gear Locally/i });
@@ -285,6 +290,109 @@ describe('<App /> end-to-end state machine', () => {
     );
     expect(createCalls).toBe(1);
     expect(pollCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('keeps background running sim locked and offers Return to Running Simulation when viewing history (CLICK-PATH-002)', async () => {
+    const char = makeChar({ id: 1, name: 'Andazari' });
+    const oldJob: SimJob = {
+      id: 'old-sim-1',
+      characterName: 'Andazari',
+      realmSlug: 'illidan',
+      region: 'us',
+      specName: 'Frost',
+      upgradeMode: 'existing',
+      status: 'completed',
+      stage: 'done',
+      progressPct: 100,
+      totalCombinations: 8,
+      settingsJson: '{}',
+      createdAt: 1700000000,
+      updatedAt: 1700000010,
+    };
+    const runningJob: SimJob = {
+      id: 'live-sim-2',
+      characterName: 'Andazari',
+      realmSlug: 'illidan',
+      region: 'us',
+      specName: 'Frost',
+      upgradeMode: 'gold-only',
+      status: 'running',
+      stage: 'stage 1',
+      progressPct: 35,
+      totalCombinations: 120,
+      settingsJson: '{}',
+      createdAt: Math.floor(Date.now() / 1000) - 5,
+      updatedAt: Math.floor(Date.now() / 1000),
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok', dbOk: true, simcOk: true, qeOk: true, armoryOk: true });
+      }
+      if (url === '/api/upgrade-rules') {
+        return jsonResponse({
+          seasonKey: 'midnight-s2',
+          displayName: 'Midnight S2',
+          catalystCurrencyId: 3465,
+          catalystCurrencyName: 'Venomblight Manaflux',
+          upConversionCost: 45,
+          upConversionYield: 15,
+          warbandDiscountPct: 50,
+          tracks: [],
+        });
+      }
+      if (url === '/api/sims' && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({ jobs: [runningJob, oldJob] });
+      }
+      if (url === '/api/wowthing/user') {
+        return jsonResponse({
+          username: 'tcarlton',
+          publicMode: false,
+          warbankGold: 0,
+          characters: [char],
+        });
+      }
+      if (url === '/api/character/prepare') {
+        return jsonResponse({
+          character: char,
+          rawSimc: 'deathknight="Andazari"\n',
+          slotHighWater: {},
+          warbandDiscounts: {},
+          availableCatalystCharges: 3,
+        });
+      }
+      if (url === '/api/sims/old-sim-1') {
+        return jsonResponse({ job: oldJob });
+      }
+      if (url === '/api/sims/live-sim-2') {
+        return jsonResponse({ job: runningJob });
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: url } }, 404);
+    });
+
+    render(<App />);
+
+    // Verify skip link & <main> landmark exist and live running job is auto-detected from history.
+    expect(screen.getByRole('link', { name: /Skip to main content/i })).toBeInTheDocument();
+    expect(screen.getByRole('main')).toBeInTheDocument();
+
+    // Load character and click "View" on the older completed simulation while live-sim-2 is still running.
+    fireEvent.change(screen.getByLabelText(/WoWthing Username or Profile URL/i), {
+      target: { value: 'tcarlton' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Load Profile/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/2\. Andazari/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /View existing simulation for Andazari/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Return to Running Simulation/i })).toBeInTheDocument();
+    });
+    // Run Sim button must remain disabled while background simulation is still running!
+    expect(screen.getByRole('button', { name: /Simulation Running/i })).toBeDisabled();
   });
 });
 

@@ -1,12 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface RaidbotsExportProps {
   characterName: string;
   rawSimc: string;
+  disabled?: boolean;
 }
 
-export function RaidbotsExport({ characterName, rawSimc }: RaidbotsExportProps) {
+export function RaidbotsExport({ characterName, rawSimc, disabled = false }: RaidbotsExportProps) {
   const [copyStatus, setCopyStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    setCopyStatus(null);
+  }, [rawSimc, characterName]);
 
   const handleCopy = async () => {
     try {
@@ -41,25 +46,25 @@ export function RaidbotsExport({ characterName, rawSimc }: RaidbotsExportProps) 
   };
 
   return (
-    <section className="card" aria-label="Raidbots SimC Export">
-      <h2>Option A: Export Raw .simc for Raidbots / QE Live</h2>
+    <section className="card" aria-labelledby="raidbots-export-heading">
+      <h2 id="raidbots-export-heading">Option A: Export Raw .simc for Raidbots / QE Live</h2>
       <p className="small-muted" style={{ marginTop: 0 }}>
         Generates your exact current item levels, talents, and bag gear in SimC format (paste into{' '}
         <a href="https://www.raidbots.com/simbot/topgear" target="_blank" rel="noreferrer">
-          raidbots.com
+          raidbots.com<span className="sr-only"> (opens in new tab)</span>
         </a>{' '}
         or{' '}
         <a href="https://questionablyepic.com/live/" target="_blank" rel="noreferrer">
-          questionablyepic.com/live
+          questionablyepic.com/live<span className="sr-only"> (opens in new tab)</span>
         </a>
         ). Upgrade mode settings apply only to local optimization below.
       </p>
 
       <div className="actions-bar">
-        <button type="button" className="primary" onClick={handleCopy} disabled={!rawSimc}>
+        <button type="button" className="primary" onClick={handleCopy} disabled={disabled || !rawSimc}>
           Copy .simc for Raidbots
         </button>
-        <button type="button" onClick={handleDownload} disabled={!rawSimc}>
+        <button type="button" onClick={handleDownload} disabled={disabled || !rawSimc}>
           Download .simc
         </button>
       </div>
@@ -82,4 +87,3 @@ export function RaidbotsExport({ characterName, rawSimc }: RaidbotsExportProps) 
     </section>
   );
 }
-

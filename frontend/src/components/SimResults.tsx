@@ -1,3 +1,4 @@
+import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import type { GearSwap, OptimizationResult, RankedLoadout, SimJob } from '../types/api';
 
@@ -29,23 +30,49 @@ function formatCandidateCost(cand: RankedLoadout): string {
   return parts.length > 0 ? parts.join(' · ') : 'Free';
 }
 
+function formatDurationSeconds(totalSec: number): string {
+  const sec = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  if (mins === 0) return `${rem}s`;
+  return `${mins}m ${String(rem).padStart(2, '0')}s`;
+}
+
 interface SimResultsProps {
+  sectionRef?: React.RefObject<HTMLElement | null>;
   job: SimJob | null;
   result: OptimizationResult | null;
   history: SimJob[];
+  runningJobId?: string | null;
+  cancelling?: boolean;
   onCancel: (id: string) => void;
   onSelectHistory: (id: string) => void;
 }
 
 export function SimResults({
+  sectionRef,
   job,
   result,
   history,
+  runningJobId = null,
+  cancelling = false,
   onCancel,
   onSelectHistory,
 }: SimResultsProps) {
-  const [copiedWinner, setCopiedWinner] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
   const copyTimerRef = useRef<number | null>(null);
+
+  const isActive = Boolean(job && (job.status === 'queued' || job.status === 'running'));
+  const hasOtherRunningJob = Boolean(runningJobId && job?.id !== runningJobId);
+
+  useEffect(() => {
+    setCopyFeedback(null);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [job?.id, result?.winning?.winningSimc]);
 
   useEffect(() => {
     return () => {
@@ -55,7 +82,15 @@ export function SimResults({
     };
   }, []);
 
-  const isActive = job && (job.status === 'queued' || job.status === 'running');
+  useEffect(() => {
+    if (!isActive) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const interval = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isActive, job?.id]);
+
   const isHealing = result?.metric === 'hps' || result?.engine === 'qe-live';
   const metricLabel = isHealing ? 'HPS' : 'DPS';
   const swaps = result?.winning?.swaps ?? [];
@@ -69,23 +104,41 @@ export function SimResults({
     if (!result?.winning.winningSimc) return;
     try {
       if (!navigator.clipboard?.writeText) {
-        setCopiedWinner(false);
+        setCopyFeedback({
+          kind: 'error',
+          text: 'Clipboard API unavailable. Select and copy from the winning .simc box below.',
+        });
         return;
       }
       await navigator.clipboard.writeText(result.winning.winningSimc);
-      setCopiedWinner(true);
+      setCopyFeedback({
+        kind: 'success',
+        text: 'Copied winning loadout .simc to clipboard.',
+      });
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
-      copyTimerRef.current = window.setTimeout(() => setCopiedWinner(false), 3000);
+      copyTimerRef.current = window.setTimeout(() => setCopyFeedback(null), 3000);
     } catch {
-      setCopiedWinner(false);
+      setCopyFeedback({
+        kind: 'error',
+        text: 'Clipboard write was blocked. Select and copy from the winning .simc box below.',
+      });
     }
   };
 
   return (
-    <section className="card" aria-label="Simulation Results">
-      <h2>Local Simulation Results</h2>
+    <section ref={sectionRef} className="card" aria-labelledby="sim-results-heading">
+      <h2 id="sim-results-heading">Local Simulation Results</h2>
+
+      {hasOtherRunningJob && runningJobId && (
+        <div className="banner info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <span>A simulation is currently running in the background while you view a past result.</span>
+          <button type="button" onClick={() => onSelectHistory(runningJobId)}>
+            Return to Running Simulation
+          </button>
+        </div>
+      )}
 
       {job && (
         <div>
@@ -99,8 +152,13 @@ export function SimResults({
               </span>
             </div>
             {isActive && (
-              <button type="button" className="danger" onClick={() => onCancel(job.id)}>
-                Cancel Simulation
+              <button
+                type="button"
+                className="danger"
+                disabled={cancelling}
+                onClick={() => onCancel(job.id)}
+              >
+                {cancelling ? 'Cancelling…' : 'Cancel Simulation'}
               </button>
             )}
           </div>
@@ -110,6 +168,7 @@ export function SimResults({
               <div className="small-muted">
                 Stage: {job.stage || 'starting'} ({job.progressPct}%)
                 {job.totalCombinations > 0 ? ` · ${job.totalCombinations} combinations` : ''}
+                {job.createdAt > 0 ? ` · Elapsed: ${formatDurationSeconds(nowSec - job.createdAt)}` : ''}
               </div>
               <div
                 className="progress-bar"
@@ -118,6 +177,7 @@ export function SimResults({
                 aria-valuenow={job.progressPct}
                 aria-valuemin={0}
                 aria-valuemax={100}
+                aria-valuetext={`${job.stage || 'starting'}, ${job.progressPct}%`}
               >
                 <div className="progress-fill" style={{ width: `${job.progressPct}%` }} />
               </div>
@@ -146,64 +206,81 @@ export function SimResults({
             <div className="banner info">{result.pruneExplanation}</div>
           )}
 
-          {result.warnings?.map((w, i) => (
-            <div key={i} className="banner warn" role="status">
-              {w}
+          {result.warnings && result.warnings.length > 0 && (
+            <div role="status" aria-live="polite">
+              {result.warnings.map((w, i) => (
+                <div key={i} className="banner warn">
+                  {w}
+                </div>
+              ))}
             </div>
-          ))}
+          )}
 
-          <div className="stat-strip">
+          <dl className="stat-strip">
             <div className="stat-box">
-              <div className="label">Baseline {metricLabel}</div>
-              <div className="value">{Math.round(result.baselineDps).toLocaleString()}</div>
+              <dt className="label">Baseline {metricLabel}</dt>
+              <dd className="value">{Math.round(result.baselineDps).toLocaleString()}</dd>
             </div>
             <div className="stat-box">
-              <div className="label">Best Loadout {metricLabel}</div>
-              <div className="value">{Math.round(result.winning.meanDps).toLocaleString()}</div>
+              <dt className="label">Best Loadout {metricLabel}</dt>
+              <dd className="value">{Math.round(result.winning.meanDps).toLocaleString()}</dd>
             </div>
             <div className="stat-box">
-              <div className="label">{metricLabel} Gain</div>
-              <div className={`value ${result.winning.dpsDelta >= 0 ? 'delta-pos' : 'delta-neg'}`}>
+              <dt className="label">{metricLabel} Gain</dt>
+              <dd className={`value ${result.winning.dpsDelta >= 0 ? 'delta-pos' : 'delta-neg'}`}>
                 {result.winning.dpsDelta >= 0 ? '+' : ''}
                 {Math.round(result.winning.dpsDelta).toLocaleString()} (
                 {result.winning.dpsDeltaPct >= 0 ? '+' : ''}
                 {result.winning.dpsDeltaPct.toFixed(2)}%)
-              </div>
+              </dd>
             </div>
             <div className="stat-box">
-              <div className="label">Upgrade Gold Cost</div>
-              <div className="value">{result.winning.budget.totalGoldCost.toLocaleString()}g</div>
+              <dt className="label">Upgrade Gold Cost</dt>
+              <dd className="value">{result.winning.budget.totalGoldCost.toLocaleString()}g</dd>
             </div>
             {catalystChargesSpent > 0 && (
               <div className="stat-box">
-                <div className="label">Catalyst Charges</div>
-                <div className="value">{catalystChargesSpent}</div>
+                <dt className="label">Catalyst Charges</dt>
+                <dd className="value">{catalystChargesSpent}</dd>
               </div>
             )}
             <div className="stat-box">
-              <div className="label">Simulated Combos</div>
-              <div className="value">{result.totalCombinations}</div>
+              <dt className="label">Simulated Combos</dt>
+              <dd className="value">{result.totalCombinations}</dd>
             </div>
-          </div>
+            {result.durationMs > 0 && (
+              <div className="stat-box">
+                <dt className="label">Runtime</dt>
+                <dd className="value">
+                  {result.durationMs < 1000
+                    ? `${result.durationMs}ms`
+                    : formatDurationSeconds(result.durationMs / 1000)}
+                </dd>
+              </div>
+            )}
+          </dl>
 
-          <h3>Recommended Gear Swaps &amp; Upgrades</h3>
+          <h3 id="recommended-swaps-heading">Recommended Gear Swaps &amp; Upgrades</h3>
           {swaps.length === 0 ? (
             <p className="small-muted">Your currently equipped gear is already optimal for this mode!</p>
           ) : (
-            <div className="table-wrap">
+            <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="recommended-swaps-heading">
               <table>
+                <caption className="sr-only">Recommended gear swaps and upgrades</caption>
                 <thead>
                   <tr>
-                    <th>Slot</th>
-                    <th>Current</th>
-                    <th>Recommended</th>
-                    <th>Action</th>
+                    <th scope="col">Slot</th>
+                    <th scope="col">Current</th>
+                    <th scope="col">Recommended</th>
+                    <th scope="col">Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {swaps.map((sw, idx) => (
                     <tr key={`${sw.slotName}-${idx}`}>
-                      <td>{sw.slotName}</td>
+                      <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
+                        {sw.slotName}
+                      </th>
                       <td>
                         {sw.fromItemName
                           ? `${sw.fromItemName} (${sw.fromItemLevel})`
@@ -235,26 +312,31 @@ export function SimResults({
 
           {catalystSteps.length > 0 && (
             <>
-              <h3>Matrix Catalyst Conversions ({catalystSteps.length} charge{catalystSteps.length === 1 ? '' : 's'})</h3>
+              <h3 id="catalyst-steps-heading">
+                Matrix Catalyst Conversions ({catalystSteps.length} charge{catalystSteps.length === 1 ? '' : 's'})
+              </h3>
               <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
                 Midnight Season 2 Matrix Catalyst preserves the original item&apos;s secondary stats,
                 tertiary stats, gems, and enchants.
               </p>
-              <div className="table-wrap">
+              <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="catalyst-steps-heading">
                 <table>
+                  <caption className="sr-only">Matrix Catalyst conversions</caption>
                   <thead>
                     <tr>
-                      <th>Slot</th>
-                      <th>Source Item</th>
-                      <th>Resulting Tier Piece</th>
-                      <th>Track</th>
-                      <th>ilvl</th>
+                      <th scope="col">Slot</th>
+                      <th scope="col">Source Item</th>
+                      <th scope="col">Resulting Tier Piece</th>
+                      <th scope="col">Track</th>
+                      <th scope="col">ilvl</th>
                     </tr>
                   </thead>
                   <tbody>
                     {catalystSteps.map((cs, idx) => (
                       <tr key={`${cs.instanceId}-${idx}`}>
-                        <td>{cs.slotName}</td>
+                        <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
+                          {cs.slotName}
+                        </th>
                         <td>{cs.fromItemName}</td>
                         <td>
                           <strong>{cs.toItemName}</strong>
@@ -271,23 +353,26 @@ export function SimResults({
 
           {budgetSteps.length > 0 && (
             <>
-              <h3>Upgrade Shopping List</h3>
-              <div className="table-wrap">
+              <h3 id="upgrade-list-heading">Upgrade Shopping List</h3>
+              <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="upgrade-list-heading">
                 <table>
+                  <caption className="sr-only">Upgrade shopping list</caption>
                   <thead>
                     <tr>
-                      <th>Slot</th>
-                      <th>Item</th>
-                      <th>Track</th>
-                      <th>ilvl</th>
-                      <th>Crests</th>
-                      <th>Gold</th>
+                      <th scope="col">Slot</th>
+                      <th scope="col">Item</th>
+                      <th scope="col">Track</th>
+                      <th scope="col">ilvl</th>
+                      <th scope="col">Crests</th>
+                      <th scope="col">Gold</th>
                     </tr>
                   </thead>
                   <tbody>
                     {budgetSteps.map((st, idx) => (
                       <tr key={`${st.instanceId}-${idx}`}>
-                        <td>{st.slotName}</td>
+                        <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
+                          {st.slotName}
+                        </th>
                         <td>{st.itemName}</td>
                         <td>
                           {st.trackName} {st.fromRank} → {st.toRank}
@@ -323,22 +408,23 @@ export function SimResults({
 
           {topCandidates.length > 1 && (
             <div style={{ marginTop: 14 }}>
-              <h3>Top Simulated Loadouts ({topCandidates.length})</h3>
+              <h3 id="top-loadouts-heading">Top Simulated Loadouts ({topCandidates.length})</h3>
               <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
                 {isHealing
                   ? 'Runner-up loadouts close in HPS may be cheaper in gold, crests, or Catalyst charges.'
                   : 'Runner-up combinations within your target error (~0.2%) are statistically tied and may be cheaper in gold, crests, or Catalyst charges.'}
               </p>
-              <div className="table-wrap">
+              <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="top-loadouts-heading">
                 <table>
+                  <caption className="sr-only">Top simulated loadouts comparison</caption>
                   <thead>
                     <tr>
-                      <th>Rank</th>
-                      <th>{metricLabel}</th>
-                      <th>vs Baseline</th>
-                      <th>vs #1</th>
-                      <th>Cost</th>
-                      <th>Changes vs Equipped</th>
+                      <th scope="col">Rank</th>
+                      <th scope="col">{metricLabel}</th>
+                      <th scope="col">vs Baseline</th>
+                      <th scope="col">vs #1</th>
+                      <th scope="col">Cost</th>
+                      <th scope="col">Changes vs Equipped</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -351,12 +437,12 @@ export function SimResults({
                       const candSwaps = cand.swaps ?? [];
                       return (
                         <tr key={`${cand.candidateId}-${idx}`}>
-                          <td>
-                            <strong>#{idx + 1}</strong>
+                          <th scope="row" style={{ fontWeight: 700, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
+                            #{idx + 1}
                             {cand.candidateId === 'baseline' && (
                               <div className="small-muted">Baseline</div>
                             )}
-                          </td>
+                          </th>
                           <td>{Math.round(cand.meanDps).toLocaleString()}</td>
                           <td className={cand.dpsDelta >= 0 ? 'delta-pos' : 'delta-neg'}>
                             {cand.dpsDelta >= 0 ? '+' : ''}
@@ -402,9 +488,17 @@ export function SimResults({
             <div style={{ marginTop: 14 }}>
               <div className="actions-bar">
                 <button type="button" onClick={copyWinningSimc}>
-                  {copiedWinner ? 'Copied Winning .simc!' : 'Copy Winning Loadout .simc'}
+                  {copyFeedback?.kind === 'success' ? 'Copied Winning .simc!' : 'Copy Winning Loadout .simc'}
                 </button>
               </div>
+              {copyFeedback && (
+                <div
+                  className={`banner ${copyFeedback.kind === 'error' ? 'error' : 'success'}`}
+                  role={copyFeedback.kind === 'error' ? 'alert' : 'status'}
+                >
+                  {copyFeedback.text}
+                </div>
+              )}
               <textarea
                 className="mono"
                 readOnly
@@ -419,38 +513,49 @@ export function SimResults({
 
       {history.length > 0 && (
         <div style={{ marginTop: 18 }}>
-          <h3>Recent Local Simulations</h3>
-          <div className="table-wrap">
+          <h3 id="sim-history-heading">Recent Local Simulations</h3>
+          <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="sim-history-heading">
             <table>
+              <caption className="sr-only">Recent local simulations</caption>
               <thead>
                 <tr>
-                  <th>Character</th>
-                  <th>Mode</th>
-                  <th>Status</th>
-                  <th>Combos</th>
-                  <th></th>
+                  <th scope="col">Character</th>
+                  <th scope="col">Mode</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Combos</th>
+                  <th scope="col">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {history.map((h) => (
-                  <tr key={h.id}>
-                    <td>
-                      {h.characterName}-{h.realmSlug} ({h.specName})
-                    </td>
-                    <td>{h.upgradeMode}</td>
-                    <td>{h.status}</td>
-                    <td>{h.totalCombinations}</td>
-                    <td>
-                      <button
-                        type="button"
-                        aria-label={`View simulation for ${h.characterName} (${h.specName})`}
-                        onClick={() => onSelectHistory(h.id)}
-                      >
-                        View
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {history.map((h) => {
+                  const isViewed = job?.id === h.id;
+                  const shortId = h.id.slice(0, 6);
+                  return (
+                    <tr
+                      key={h.id}
+                      className={isViewed ? 'history-active' : undefined}
+                      aria-current={isViewed ? 'true' : undefined}
+                    >
+                      <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
+                        {h.characterName}-{h.realmSlug} ({h.specName})
+                      </th>
+                      <td>{h.upgradeMode}</td>
+                      <td>{h.status}</td>
+                      <td>{h.totalCombinations}</td>
+                      <td>
+                        <button
+                          type="button"
+                          aria-label={`View ${h.upgradeMode} simulation for ${h.characterName} (${h.specName}, #${shortId})`}
+                          onClick={() => onSelectHistory(h.id)}
+                        >
+                          {isViewed ? 'Viewing' : 'View'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -459,4 +564,3 @@ export function SimResults({
     </section>
   );
 }
-

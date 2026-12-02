@@ -25,45 +25,58 @@ function ClampedNumberInput({
   onCommit,
 }: ClampedNumberInputProps) {
   const [draft, setDraft] = useState<string>(String(value));
+  const [clampNote, setClampNote] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(String(value));
   }, [value]);
 
-  const clamp = (raw: string): number => {
+  const clamp = (raw: string): { clamped: number; adjusted: boolean } => {
     const parsed = Number(raw);
     if (!raw.trim() || !Number.isFinite(parsed)) {
-      return fallback;
+      return { clamped: fallback, adjusted: raw.trim() !== '' };
     }
     const normalized = integer ? Math.round(parsed) : parsed;
-    return Math.max(min, Math.min(max, normalized));
+    const clamped = Math.max(min, Math.min(max, normalized));
+    return { clamped, adjusted: clamped !== normalized };
   };
 
   return (
-    <input
-      id={id}
-      type="number"
-      min={min}
-      max={max}
-      step={step}
-      disabled={disabled}
-      value={draft}
-      onChange={(e) => {
-        const nextRaw = e.target.value;
-        setDraft(nextRaw);
-        const parsed = Number(nextRaw);
-        if (nextRaw.trim() !== '' && Number.isFinite(parsed) && parsed >= min && parsed <= max) {
-          onCommit(integer ? Math.round(parsed) : parsed);
-        }
-      }}
-      onBlur={() => {
-        const clamped = clamp(draft);
-        setDraft(String(clamped));
-        if (clamped !== value) {
-          onCommit(clamped);
-        }
-      }}
-    />
+    <>
+      <input
+        id={id}
+        type="number"
+        inputMode={integer ? 'numeric' : 'decimal'}
+        min={min}
+        max={max}
+        step={step}
+        disabled={disabled}
+        value={draft}
+        aria-describedby={clampNote ? `${id}-clamp-note` : undefined}
+        onChange={(e) => {
+          const nextRaw = e.target.value;
+          setDraft(nextRaw);
+          setClampNote(null);
+          const parsed = Number(nextRaw);
+          if (nextRaw.trim() !== '' && Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+            onCommit(integer ? Math.round(parsed) : parsed);
+          }
+        }}
+        onBlur={() => {
+          const { clamped, adjusted } = clamp(draft);
+          setDraft(String(clamped));
+          setClampNote(adjusted ? `Adjusted to valid range (${min}–${max}).` : null);
+          if (clamped !== value) {
+            onCommit(clamped);
+          }
+        }}
+      />
+      {clampNote && (
+        <span id={`${id}-clamp-note`} className="small-muted" role="status">
+          {clampNote}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -76,6 +89,8 @@ interface SimConfiguratorProps {
   simcAvailable: boolean;
   qeAvailable?: boolean;
   running: boolean;
+  submitting?: boolean;
+  disabled?: boolean;
   error?: string | null;
   onModeChange: (mode: UpgradeMode) => void;
   onSettingsChange: (next: SimSettings) => void;
@@ -116,6 +131,8 @@ export function SimConfigurator({
   simcAvailable,
   qeAvailable = false,
   running,
+  submitting = false,
+  disabled = false,
   error = null,
   onModeChange,
   onSettingsChange,
@@ -129,16 +146,21 @@ export function SimConfigurator({
     if (!onCatalystChange) return;
     onCatalystChange({ ...catalyst, ...patch });
   };
+  const activeCatalystSlots =
+    catalyst.allowedSlots.length > 0 ? catalyst.allowedSlots : [1, 3, 5, 10, 7];
   const toggleCatalystSlot = (slot: number) => {
     if (!onCatalystChange) return;
-    const current = catalyst.allowedSlots.length > 0 ? catalyst.allowedSlots : [1, 3, 5, 10, 7];
-    const exists = current.includes(slot);
-    const next = exists ? current.filter((s) => s !== slot) : [...current, slot];
-    if (next.length === 0) return; // Keep at least one slot selected.
+    const exists = activeCatalystSlots.includes(slot);
+    const next = exists
+      ? activeCatalystSlots.filter((s) => s !== slot)
+      : [...activeCatalystSlots, slot];
+    if (next.length === 0) return; // At least one slot must remain checked.
     onCatalystChange({ ...catalyst, allowedSlots: next });
   };
+
+  // Keep displayed and submitted maxCharges aligned whenever Catalyst is enabled.
   const effectiveMaxCharges =
-    catalyst.maxCharges > 0 ? catalyst.maxCharges : availableCatalystCharges;
+    catalyst.maxCharges > 0 ? catalyst.maxCharges : Math.max(1, availableCatalystCharges);
   const isHealer = characterRole === 'heal';
   const activeEngine = isHealer && settings.engine === 'qe-live' ? 'qe-live' : 'simc';
   const isQE = activeEngine === 'qe-live';
@@ -154,22 +176,36 @@ export function SimConfigurator({
     onSettingsChange(next);
   };
   const isDungeonSlice = settings.fightStyle === 'DungeonSlice';
-  const unsupportedTankDungeonSlice =
-    !isQE && characterRole === 'tank' && isDungeonSlice;
+  const unsupportedTankDungeonSlice = !isQE && characterRole === 'tank' && isDungeonSlice;
   const engineReady = isQE ? qeAvailable : simcAvailable;
 
-  return (
-    <section className="card" aria-label="Local SimulationCraft Optimizer">
-      <h2>Option B: Run Local SimulationCraft Optimization</h2>
+  const activeBuffCount = [
+    settings.bloodlust,
+    settings.arcaneIntellect,
+    settings.battleShout,
+    settings.fortitude,
+    settings.markOfTheWild,
+    settings.chaosBrand,
+    settings.mysticTouch,
+    settings.skyfury,
+    settings.huntersMark,
+    settings.bleeding,
+    settings.augmentRune,
+  ].filter(Boolean).length;
 
-      <h3>Upgrade Mode</h3>
-      <div className="mode-cards" role="radiogroup" aria-label="Gear upgrade mode">
+  return (
+    <section className="card" aria-labelledby="sim-configurator-heading">
+      <h2 id="sim-configurator-heading">Option B: Run Local SimulationCraft Optimization</h2>
+
+      <h3 id="upgrade-mode-heading">Upgrade Mode</h3>
+      <div className="mode-cards" role="radiogroup" aria-labelledby="upgrade-mode-heading">
         <label className={`mode-card ${mode === 'existing' ? 'active' : ''}`}>
           <input
             type="radio"
             name="upgrade-mode"
             value="existing"
             checked={mode === 'existing'}
+            disabled={disabled}
             onChange={() => onModeChange('existing')}
           />
           <strong>Existing Item Level</strong>
@@ -182,6 +218,7 @@ export function SimConfigurator({
             name="upgrade-mode"
             value="gold-only"
             checked={mode === 'gold-only'}
+            disabled={disabled}
             onChange={() => onModeChange('gold-only')}
           />
           <strong>Upgrade with Gold Only</strong>
@@ -194,6 +231,7 @@ export function SimConfigurator({
             name="upgrade-mode"
             value="all-currency"
             checked={mode === 'all-currency'}
+            disabled={disabled}
             onChange={() => onModeChange('all-currency')}
           />
           <strong>Upgrade Using All Currency</strong>
@@ -208,6 +246,7 @@ export function SimConfigurator({
             <input
               type="checkbox"
               checked={catalyst.enabled}
+              disabled={disabled}
               onChange={(e) => {
                 const enabled = e.target.checked;
                 updateCatalyst({
@@ -240,6 +279,7 @@ export function SimConfigurator({
                   <select
                     id="catalyst-min-track"
                     value={catalyst.minTrack}
+                    disabled={disabled}
                     onChange={(e) =>
                       updateCatalyst({ minTrack: e.target.value as CatalystMinTrack })
                     }
@@ -257,12 +297,13 @@ export function SimConfigurator({
                     id="catalyst-max-charges"
                     min={1}
                     max={8}
-                    value={effectiveMaxCharges || 1}
+                    disabled={disabled}
+                    value={effectiveMaxCharges}
                     fallback={Math.max(1, availableCatalystCharges)}
                     onCommit={(next) => updateCatalyst({ maxCharges: next })}
                   />
                   {effectiveMaxCharges > availableCatalystCharges && (
-                    <span className="small-muted">
+                    <span className="small-muted" role="status">
                       What-if mode: exceeds your current {availableCatalystCharges} charge
                       {availableCatalystCharges === 1 ? '' : 's'}.
                     </span>
@@ -270,20 +311,19 @@ export function SimConfigurator({
                 </div>
 
                 <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}>
-                  <legend style={{ fontSize: '0.85rem', color: 'var(--muted)', padding: 0 }}>
-                    Eligible Tier Slots
+                  <legend style={{ fontSize: '0.82rem', color: 'var(--muted)', fontWeight: 600, padding: 0 }}>
+                    Eligible Tier Slots (min 1)
                   </legend>
                   <div className="checkbox-grid" style={{ marginTop: 4 }}>
                     {CATALYST_SLOTS.map(({ slot, label }) => {
-                      const activeSlots =
-                        catalyst.allowedSlots.length > 0
-                          ? catalyst.allowedSlots
-                          : [1, 3, 5, 10, 7];
+                      const isChecked = activeCatalystSlots.includes(slot);
+                      const isLastChecked = isChecked && activeCatalystSlots.length === 1;
                       return (
                         <label key={slot} className="checkbox-label">
                           <input
                             type="checkbox"
-                            checked={activeSlots.includes(slot)}
+                            checked={isChecked}
+                            disabled={disabled || isLastChecked}
                             onChange={() => toggleCatalystSlot(slot)}
                           />
                           {label}
@@ -300,14 +340,15 @@ export function SimConfigurator({
 
       {isHealer && (
         <>
-          <h3>Healing vs Damage Engine</h3>
-          <div className="mode-cards" role="radiogroup" aria-label="Optimization engine">
+          <h3 id="sim-engine-heading">Healing vs Damage Engine</h3>
+          <div className="mode-cards" role="radiogroup" aria-labelledby="sim-engine-heading">
             <label className={`mode-card ${isQE ? 'active' : ''}`}>
               <input
                 type="radio"
                 name="sim-engine"
                 value="qe-live"
                 checked={isQE}
+                disabled={disabled}
                 onChange={() => update('engine', 'qe-live')}
               />
               <strong>Healing (QE Live Engine)</strong>
@@ -323,6 +364,7 @@ export function SimConfigurator({
                 name="sim-engine"
                 value="simc"
                 checked={!isQE}
+                disabled={disabled}
                 onChange={() => update('engine', 'simc')}
               />
               <strong>Damage Only (SimulationCraft)</strong>
@@ -346,6 +388,7 @@ export function SimConfigurator({
               <select
                 id="qe-content-type"
                 value={settings.contentType || 'Raid'}
+                disabled={disabled}
                 onChange={(e) => update('contentType', e.target.value as 'Raid' | 'Dungeon')}
               >
                 <option value="Raid">Raid</option>
@@ -367,6 +410,7 @@ export function SimConfigurator({
               <select
                 id="sim-fight-style"
                 value={settings.fightStyle}
+                disabled={disabled}
                 onChange={(e) => handleFightStyleChange(e.target.value)}
               >
                 {FIGHT_STYLES.map((fs) => (
@@ -385,7 +429,7 @@ export function SimConfigurator({
                 id="sim-targets"
                 min={1}
                 max={20}
-                disabled={isDungeonSlice}
+                disabled={disabled || isDungeonSlice}
                 value={isDungeonSlice ? 1 : settings.targets}
                 fallback={1}
                 onCommit={(next) => update('targets', next)}
@@ -399,6 +443,7 @@ export function SimConfigurator({
                 min={30}
                 max={1200}
                 step={30}
+                disabled={disabled}
                 value={settings.durationSec}
                 fallback={isDungeonSlice ? 360 : 300}
                 onCommit={(next) => update('durationSec', next)}
@@ -413,102 +458,132 @@ export function SimConfigurator({
                 max={1.0}
                 step={0.05}
                 integer={false}
+                disabled={disabled}
                 value={settings.targetError}
                 fallback={0.2}
                 onCommit={(next) => update('targetError', next)}
               />
             </div>
-
-            <div className="field">
-              <label htmlFor="sim-flask">Flask (optional SimC token)</label>
-              <input
-                id="sim-flask"
-                type="text"
-                placeholder="e.g. tempered_mastery"
-                value={settings.flask}
-                onChange={(e) => update('flask', e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="sim-food">Food (optional SimC token)</label>
-              <input
-                id="sim-food"
-                type="text"
-                placeholder="e.g. feast_of_the_midnight_masquerade"
-                value={settings.food}
-                onChange={(e) => update('food', e.target.value)}
-              />
-            </div>
           </div>
 
-          <h3>Raid Buffs &amp; Consumables</h3>
-          <div className="checkbox-grid">
-            {(
-              [
-                ['bloodlust', 'Bloodlust / Heroism'],
-                ['arcaneIntellect', 'Arcane Intellect'],
-                ['battleShout', 'Battle Shout'],
-                ['fortitude', 'Power Word: Fortitude'],
-                ['markOfTheWild', 'Mark of the Wild'],
-                ['chaosBrand', 'Chaos Brand'],
-                ['mysticTouch', 'Mystic Touch'],
-                ['skyfury', 'Skyfury'],
-                ['huntersMark', "Hunter's Mark"],
-                ['bleeding', 'Bleeding'],
-                ['augmentRune', 'Augment Rune'],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={settings[key]}
-                  onChange={(e) => update(key, e.target.checked)}
-                />
-                {label}
-              </label>
-            ))}
-          </div>
+          {isDungeonSlice && !unsupportedTankDungeonSlice && (
+            <div className="banner info" style={{ marginTop: 10 }}>
+              <strong>DungeonSlice runtime note:</strong> Multi-pull dungeon routes have higher
+              variance than Patchwerk and can take 10–30 minutes locally at 0.2% target error
+              (raising Target Error to 0.3–0.4% speeds up screening considerably).
+            </div>
+          )}
+
+          <details className="disclosure">
+            <summary>
+              Advanced: Raid Buffs &amp; Consumables ({activeBuffCount}/11 buffs active
+              {settings.flask || settings.food ? ' · custom consumables' : ''})
+            </summary>
+            <div className="disclosure-body">
+              <div className="grid-2" style={{ marginBottom: 10 }}>
+                <div className="field">
+                  <label htmlFor="sim-flask">Flask (optional SimC token)</label>
+                  <input
+                    id="sim-flask"
+                    type="text"
+                    placeholder="e.g. tempered_mastery"
+                    value={settings.flask}
+                    disabled={disabled}
+                    onChange={(e) => update('flask', e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="sim-food">Food (optional SimC token)</label>
+                  <input
+                    id="sim-food"
+                    type="text"
+                    placeholder="e.g. feast_of_the_midnight_masquerade"
+                    value={settings.food}
+                    disabled={disabled}
+                    onChange={(e) => update('food', e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+                <legend style={{ fontSize: '0.82rem', color: 'var(--muted)', fontWeight: 600, padding: 0 }}>
+                  Raid Buffs &amp; Augment Rune
+                </legend>
+                <div className="checkbox-grid">
+                  {(
+                    [
+                      ['bloodlust', 'Bloodlust / Heroism'],
+                      ['arcaneIntellect', 'Arcane Intellect'],
+                      ['battleShout', 'Battle Shout'],
+                      ['fortitude', 'Power Word: Fortitude'],
+                      ['markOfTheWild', 'Mark of the Wild'],
+                      ['chaosBrand', 'Chaos Brand'],
+                      ['mysticTouch', 'Mystic Touch'],
+                      ['skyfury', 'Skyfury'],
+                      ['huntersMark', "Hunter's Mark"],
+                      ['bleeding', 'Bleeding'],
+                      ['augmentRune', 'Augment Rune'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={settings[key]}
+                        disabled={disabled}
+                        onChange={(e) => update(key, e.target.checked)}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            </div>
+          </details>
         </>
       )}
 
       {unsupportedTankDungeonSlice && (
-        <div className="banner warn" role="status">
-          SimulationCraft does not support <strong>DungeonSlice</strong> for Tank specs (results are
-          inaccurate and can crash <code>simc</code>).{' '}
-          <button
-            type="button"
-            style={{ marginLeft: 8, padding: '4px 10px' }}
-            onClick={() => handleFightStyleChange('HecticAddCleave')}
-          >
-            Switch to HecticAddCleave (M+ AoE)
-          </button>{' '}
-          <button
-            type="button"
-            style={{ marginLeft: 4, padding: '4px 10px' }}
-            onClick={() => handleFightStyleChange('Patchwerk')}
-          >
-            Switch to Patchwerk
-          </button>
+        <div className="banner warn">
+          <p role="status" style={{ margin: '0 0 8px' }}>
+            SimulationCraft does not support <strong>DungeonSlice</strong> for Tank specs (results are
+            inaccurate and can crash <code>simc</code>).
+          </p>
+          <div className="actions-bar" style={{ marginBottom: 0 }}>
+            <button
+              type="button"
+              style={{ padding: '4px 10px' }}
+              onClick={() => handleFightStyleChange('HecticAddCleave')}
+            >
+              Switch to HecticAddCleave (M+ AoE)
+            </button>
+            <button
+              type="button"
+              style={{ padding: '4px 10px' }}
+              onClick={() => handleFightStyleChange('Patchwerk')}
+            >
+              Switch to Patchwerk
+            </button>
+          </div>
         </div>
       )}
 
       {isQE && !qeAvailable && (
-        <div className="banner warn" role="status">
+        <div id="sim-engine-warn" className="banner warn" role="status">
           Local QE Live healing engine is unavailable on the backend. Run{' '}
           <code>docker compose up --build</code> to bundle QE Live automatically.
         </div>
       )}
 
       {!isQE && !simcAvailable && (
-        <div className="banner warn" role="status">
+        <div id="sim-engine-warn" className="banner warn" role="status">
           Local SimulationCraft binary is unavailable on the backend. Run via{' '}
           <code>docker compose up --build</code> to bundle <code>simc</code> automatically.
         </div>
       )}
 
       {error && (
-        <div className="banner error" role="alert">
+        <div id="sim-run-error" className="banner error" role="alert">
           {error}
         </div>
       )}
@@ -517,10 +592,13 @@ export function SimConfigurator({
         <button
           type="button"
           className="primary"
-          disabled={running || !engineReady || unsupportedTankDungeonSlice}
+          disabled={disabled || running || !engineReady || unsupportedTankDungeonSlice}
+          aria-describedby={error ? 'sim-run-error' : !engineReady ? 'sim-engine-warn' : undefined}
           onClick={onRunSim}
         >
-          {running
+          {submitting
+            ? 'Starting Simulation…'
+            : running
             ? 'Simulation Running…'
             : isQE
             ? 'Find Best Healing Gear (QE Live)'
@@ -530,4 +608,3 @@ export function SimConfigurator({
     </section>
   );
 }
-

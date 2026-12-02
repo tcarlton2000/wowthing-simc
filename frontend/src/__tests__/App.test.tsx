@@ -613,6 +613,20 @@ describe('Batch 3 UX & accessibility regressions', () => {
     fireEvent.blur(durationInput);
     expect(onSettingsChange).toHaveBeenCalledWith(expect.objectContaining({ durationSec: 30 }));
   });
+
+  it('clears stale RaidbotsExport copy banner when rawSimc changes (CLICK-PATH-004)', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    const { rerender } = render(<RaidbotsExport characterName="Arthas" rawSimc="warrior=&quot;Arthas&quot;\n" />);
+    fireEvent.click(screen.getByRole('button', { name: /Copy \.simc for Raidbots/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/Copied raw \.simc/i);
+    });
+
+    rerender(<RaidbotsExport characterName="Jaina" rawSimc="mage=&quot;Jaina&quot;\n" />);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
 });
 
 

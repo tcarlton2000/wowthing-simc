@@ -1,8 +1,10 @@
 :root {
+  color-scheme: dark;
   --bg: #0b0f17;
   --surface: #131a26;
   --surface-alt: #1a2434;
   --border: #2a374f;
+  --control-border: #64748b;
   --text: #e6edf7;
   --muted: #93a4be;
   --accent: #f0b429;
@@ -19,6 +21,49 @@
 
 * {
   box-sizing: border-box;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+  z-index: 1000;
+  background: var(--accent);
+  color: var(--accent-text);
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  left: 12px;
+}
+
+a {
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+a:visited {
+  color: #a5b4fc;
+}
+
+a:hover {
+  color: #7dd3fc;
 }
 
 body {
@@ -85,6 +130,7 @@ code, pre, textarea.mono {
 .pill.ok { border-color: rgba(52, 211, 153, 0.5); color: var(--success); }
 .pill.warn { border-color: rgba(251, 191, 36, 0.5); color: var(--warn); }
 .pill.err { border-color: rgba(248, 113, 113, 0.5); color: var(--danger); }
+.pill.loading { border-color: var(--control-border); color: var(--muted); }
 
 .card {
   background: var(--surface);
@@ -110,13 +156,13 @@ code, pre, textarea.mono {
 
 .grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
   gap: 18px;
 }
 
 .grid-3 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -132,7 +178,7 @@ code, pre, textarea.mono {
   flex-direction: column;
   gap: 5px;
   flex: 1;
-  min-width: 180px;
+  min-width: min(180px, 100%);
 }
 
 .field label {
@@ -148,13 +194,32 @@ select,
 textarea {
   background: var(--surface-alt);
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 7px;
   padding: 9px 11px;
   font-size: 0.9rem;
 }
 
-input:focus, select:focus, textarea:focus, button:focus-visible {
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+a:focus-visible,
+summary:focus-visible,
+.table-wrap:focus-visible,
+input:focus,
+select:focus,
+textarea:focus,
+button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -165,7 +230,7 @@ button {
   padding: 9px 15px;
   font-weight: 600;
   font-size: 0.9rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   background: var(--surface-alt);
   color: var(--text);
   transition: background 0.15s ease, border-color 0.15s ease;
@@ -230,7 +295,7 @@ button.danger {
 
 .char-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 10px;
   margin-top: 12px;
 }
@@ -239,13 +304,18 @@ button.danger {
   text-align: left;
   padding: 10px 12px;
   background: var(--surface-alt);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 8px;
 }
 
 .char-card.selected {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
+}
+
+.char-card.pending {
+  border-color: var(--info);
+  box-shadow: 0 0 0 1px var(--info);
 }
 
 .char-card .char-name {
@@ -287,7 +357,7 @@ th {
 
 .mode-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -299,8 +369,17 @@ th {
   padding: 12px;
   border-radius: 8px;
   background: var(--surface-alt);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   cursor: pointer;
+}
+
+.mode-card input[type="radio"] {
+  align-self: flex-start;
+}
+
+.mode-card:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .mode-card.active {
@@ -320,7 +399,7 @@ th {
 .checkbox-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px;
   margin: 10px 0;
 }
 
@@ -329,7 +408,39 @@ th {
   align-items: center;
   gap: 6px;
   font-size: 0.85rem;
+  min-height: 24px;
+  padding: 2px 4px;
   cursor: pointer;
+}
+
+.bag-check-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  cursor: pointer;
+}
+
+.disclosure {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(26, 36, 52, 0.45);
+  padding: 10px 14px;
+}
+
+.disclosure summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+  list-style-position: inside;
+  padding: 2px 0;
+}
+
+.disclosure-body {
+  margin-top: 10px;
 }
 
 textarea.mono {
@@ -342,9 +453,10 @@ textarea.mono {
 
 .progress-bar {
   width: 100%;
-  height: 10px;
+  height: 12px;
   border-radius: 999px;
   background: var(--surface-alt);
+  border: 1px solid var(--control-border);
   overflow: hidden;
   margin: 10px 0;
 }
@@ -360,6 +472,7 @@ textarea.mono {
   flex-wrap: wrap;
   gap: 14px;
   margin: 10px 0;
+  padding: 0;
 }
 
 .stat-box {
@@ -374,12 +487,13 @@ textarea.mono {
   font-size: 0.75rem;
   color: var(--muted);
   text-transform: uppercase;
+  margin: 0;
 }
 
 .stat-box .value {
   font-size: 1.15rem;
   font-weight: 700;
-  margin-top: 2px;
+  margin: 2px 0 0;
 }
 
 .delta-pos { color: var(--success); }
@@ -396,5 +510,24 @@ textarea.mono {
 .small-muted {
   font-size: 0.8rem;
   color: var(--muted);
+}
+
+tr.history-active {
+  background: rgba(240, 180, 41, 0.08);
+}
+
+@media (pointer: coarse) {
+  .checkbox-label,
+  .bag-check-label {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }
 

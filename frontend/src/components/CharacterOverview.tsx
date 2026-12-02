@@ -45,9 +45,9 @@ export function CharacterOverview({
   const availableSpecs = character.availableSpecs ?? [];
 
   return (
-    <section className="card" aria-label="Character Overview">
+    <section className="card" aria-labelledby="char-overview-heading" aria-busy={Boolean(switchingSpec)}>
       <div className="form-row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <h2 style={{ margin: 0 }}>
+        <h2 id="char-overview-heading" style={{ margin: 0 }}>
           2. {character.name} — {character.specName} {character.className} ({character.realmName}-
           {character.region.toUpperCase()})
         </h2>
@@ -77,68 +77,75 @@ export function CharacterOverview({
         )}
       </div>
 
-      {character.warnings?.map((w, i) => (
-        <div key={i} className="banner warn" role="status">
-          {w}
+      {character.warnings && character.warnings.length > 0 && (
+        <div role="status" aria-live="polite">
+          {character.warnings.map((w, i) => (
+            <div key={i} className="banner warn">
+              {w}
+            </div>
+          ))}
         </div>
-      ))}
+      )}
 
-      <div className="stat-strip">
+      <dl className="stat-strip">
         <div className="stat-box">
-          <div className="label">Equipped ilvl</div>
-          <div className="value">{character.equippedItemLevel}</div>
+          <dt className="label">Equipped ilvl</dt>
+          <dd className="value">{character.equippedItemLevel}</dd>
         </div>
         <div className="stat-box">
-          <div className="label">Gold</div>
-          <div className="value">{character.gold.toLocaleString()}g</div>
+          <dt className="label">Gold</dt>
+          <dd className="value">{character.gold.toLocaleString()}g</dd>
         </div>
         <div className="stat-box">
-          <div className="label">Talents</div>
-          <div className="value" style={{ fontSize: '0.95rem' }}>
+          <dt className="label">Talents</dt>
+          <dd className="value" style={{ fontSize: '0.95rem' }}>
             {character.talentLoadoutCode || character.fallbackClassTalents || character.fallbackSpecTalents
               ? `Loaded (${character.talentSource})`
               : character.talentSource === 'default'
               ? 'Default (simc)'
               : 'Missing'}
-          </div>
+          </dd>
         </div>
         <div className="stat-box">
-          <div className="label">{rules?.catalystCurrencyName || 'Catalyst Charges'}</div>
-          <div className="value">
+          <dt className="label">{rules?.catalystCurrencyName || 'Catalyst Charges'}</dt>
+          <dd className="value">
             {character.currencies[String(rules?.catalystCurrencyId ?? 3465)]?.quantity ?? 0}
-          </div>
+          </dd>
         </div>
         {rules?.tracks.map((track) => {
           const bal = character.currencies[String(track.crestCurrencyId)];
           const hasDisc = warbandDiscounts[String(track.trackId)];
           return (
             <div key={track.trackId} className="stat-box">
-              <div className="label">
+              <dt className="label">
                 {track.name} Crests {hasDisc ? '(50% Warband)' : ''}
-              </div>
-              <div className="value">{bal ? bal.quantity : 0}</div>
+              </dt>
+              <dd className="value">{bal ? bal.quantity : 0}</dd>
             </div>
           );
         })}
-      </div>
+      </dl>
 
       <div className="grid-2">
         <div>
-          <h3>Equipped Gear ({equippedList.length})</h3>
-          <div className="table-wrap">
+          <h3 id="equipped-gear-heading">Equipped Gear ({equippedList.length})</h3>
+          <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="equipped-gear-heading">
             <table>
+              <caption className="sr-only">Equipped gear for {character.name}</caption>
               <thead>
                 <tr>
-                  <th>Slot</th>
-                  <th>Item</th>
-                  <th>ilvl</th>
-                  <th>Track</th>
+                  <th scope="col">Slot</th>
+                  <th scope="col">Item</th>
+                  <th scope="col">ilvl</th>
+                  <th scope="col">Track</th>
                 </tr>
               </thead>
               <tbody>
                 {equippedList.map(([slot, item]) => (
                   <tr key={item.instanceId}>
-                    <td>{SLOT_LABELS[slot] ?? `Slot ${slot}`}</td>
+                    <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
+                      {SLOT_LABELS[slot] ?? `Slot ${slot}`}
+                    </th>
                     <td className={`quality-${item.quality}`}>
                       {item.name}
                       {item.isEmbellished ? ' [Embellished]' : ''}
@@ -157,7 +164,7 @@ export function CharacterOverview({
         </div>
 
         <div>
-          <h3>Equippable Bag Gear ({character.bagItems.length})</h3>
+          <h3 id="bag-gear-heading">Equippable Bag Gear ({character.bagItems.length})</h3>
           {character.bagItems.length === 0 ? (
             <p className="small-muted">
               No equippable bag items loaded.
@@ -166,32 +173,41 @@ export function CharacterOverview({
                 : ''}
             </p>
           ) : (
-            <div className="table-wrap">
+            <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="bag-gear-heading">
               <table>
+                <caption className="sr-only">Equippable bag gear for {character.name}</caption>
                 <thead>
                   <tr>
-                    <th>Include</th>
-                    <th>Item</th>
-                    <th>ilvl</th>
-                    <th>Track</th>
+                    <th scope="col">Include</th>
+                    <th scope="col">Item</th>
+                    <th scope="col">ilvl</th>
+                    <th scope="col">Track</th>
                   </tr>
                 </thead>
                 <tbody>
                   {character.bagItems.map((item) => {
                     const included = !excludedIds.has(item.instanceId);
+                    const cbId = `bag-inc-${item.instanceId}`;
                     return (
                       <tr key={item.instanceId}>
                         <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`Include ${item.name} in local simulation`}
-                            checked={included}
-                            onChange={() => onToggleBagItem(item.instanceId)}
-                          />
+                          <label htmlFor={cbId} className="bag-check-label">
+                            <input
+                              id={cbId}
+                              type="checkbox"
+                              checked={included}
+                              onChange={() => onToggleBagItem(item.instanceId)}
+                            />
+                            <span className="sr-only">
+                              Include {item.name} (ilvl {item.itemLevel}) in local simulation
+                            </span>
+                          </label>
                         </td>
                         <td className={`quality-${item.quality}`}>
-                          {item.name}
-                          {item.isEmbellished ? ' [Embellished]' : ''}
+                          <label htmlFor={cbId} style={{ cursor: 'pointer' }}>
+                            {item.name}
+                            {item.isEmbellished ? ' [Embellished]' : ''}
+                          </label>
                         </td>
                         <td>{item.itemLevel}</td>
                         <td>
@@ -211,4 +227,3 @@ export function CharacterOverview({
     </section>
   );
 }
-

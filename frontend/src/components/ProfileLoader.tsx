@@ -48,6 +48,7 @@ interface ProfileLoaderProps {
   error: string | null;
   userData: UserCharactersResponse | null;
   selectedCharId: number | null;
+  pendingCharId?: number | null;
   onFetchUser: (username: string, sessionCookie: string) => void;
   onSelectCharacter: (char: CharacterProfile) => void;
 }
@@ -57,6 +58,7 @@ export function ProfileLoader({
   error,
   userData,
   selectedCharId,
+  pendingCharId = null,
   onFetchUser,
   onSelectCharacter,
 }: ProfileLoaderProps) {
@@ -66,6 +68,7 @@ export function ProfileLoader({
   const [username, setUsername] = useState<string>(() => readStorage(window.localStorage, STORAGE_USERNAME_KEY));
   const [sessionCookie, setSessionCookie] = useState<string>(() => loadInitialCookie());
   const [showPrivate, setShowPrivate] = useState<boolean>(() => Boolean(loadInitialCookie()));
+  const [revealCookie, setRevealCookie] = useState(false);
   const [filter, setFilter] = useState('');
 
   useEffect(() => {
@@ -86,6 +89,7 @@ export function ProfileLoader({
     setSessionCookie('');
     setPersistCookie(false);
     setShowPrivate(false);
+    setRevealCookie(false);
     removeStorage(window.localStorage, STORAGE_USERNAME_KEY);
     removeStorage(window.localStorage, STORAGE_COOKIE_KEY);
     removeStorage(window.localStorage, STORAGE_PERSIST_COOKIE_KEY);
@@ -94,10 +98,11 @@ export function ProfileLoader({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username.trim()) return;
+    if (!username.trim() || loading) return;
     onFetchUser(username.trim(), sessionCookie.trim());
   };
 
+  const totalChars = userData?.characters.length ?? 0;
   const filteredChars = (userData?.characters ?? []).filter((ch) => {
     if (!filter.trim()) return true;
     const q = filter.toLowerCase();
@@ -110,8 +115,8 @@ export function ProfileLoader({
   });
 
   return (
-    <section className="card" aria-label="Load WoWthing Profile">
-      <h2>1. Load Character from wowthing.org</h2>
+    <section className="card" aria-labelledby="profile-loader-heading">
+      <h2 id="profile-loader-heading">1. Load Character from wowthing.org</h2>
       <form onSubmit={handleSubmit}>
         <div className="form-row">
           <div className="field">
@@ -119,8 +124,13 @@ export function ProfileLoader({
             <input
               id="wt-username"
               type="text"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               placeholder="e.g. myusername or https://wowthing.org/user/myusername"
               value={username}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'wt-user-error' : undefined}
               onChange={(e) => setUsername(e.target.value)}
               required
             />
@@ -139,20 +149,11 @@ export function ProfileLoader({
             {showPrivate
               ? 'Hide Private Cookie'
               : sessionCookie.trim()
-              ? 'Private Cookie (Saved)'
+              ? persistCookie
+                ? 'Private Cookie (Saved)'
+                : 'Private Cookie (This Tab)'
               : 'Private Access (Bags & Gold)'}
           </button>
-        </div>
-
-        <div className="form-row" style={{ marginTop: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={persistCookie}
-              onChange={(e) => setPersistCookie(e.target.checked)}
-            />
-            Also persist session cookie across browser restarts (localStorage)
-          </label>
 
           {(username || sessionCookie) && (
             <button type="button" onClick={handleClearSaved}>
@@ -166,77 +167,138 @@ export function ProfileLoader({
             <label htmlFor="wt-cookie">
               wowthing.org Session Cookie (optional — unlocks bag gear, gold &amp; private profiles)
             </label>
-            <input
-              id="wt-cookie"
-              type="password"
-              autoComplete="off"
-              placeholder="Paste .AspNetCore.Identity.Application cookie value"
-              value={sessionCookie}
-              onChange={(e) => setSessionCookie(e.target.value)}
-            />
-            <span className="small-muted">
+            <div className="form-row" style={{ alignItems: 'center' }}>
+              <input
+                id="wt-cookie"
+                type={revealCookie ? 'text' : 'password'}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="Paste .AspNetCore.Identity.Application cookie value"
+                value={sessionCookie}
+                aria-describedby="wt-cookie-hint"
+                onChange={(e) => setSessionCookie(e.target.value)}
+                style={{ flex: 1, minWidth: 'min(220px, 100%)' }}
+              />
+              <button
+                type="button"
+                aria-pressed={revealCookie}
+                onClick={() => setRevealCookie((v) => !v)}
+              >
+                {revealCookie ? 'Hide' : 'Show'}
+              </button>
+            </div>
+
+            <label className="checkbox-label" style={{ marginTop: 4 }}>
+              <input
+                type="checkbox"
+                checked={persistCookie}
+                onChange={(e) => setPersistCookie(e.target.checked)}
+              />
+              Also persist session cookie across browser restarts (localStorage)
+            </label>
+
+            <span id="wt-cookie-hint" className="small-muted">
               Note: wowthing.org strips bag items and character gold from unauthenticated public endpoints.
               By default, your cookie stays in this tab&apos;s sessionStorage (survives page refresh and clears when
               you close the tab) and is forwarded per-request over HTTPS to wowthing.org (never logged or saved to
               SQLite on the server).
             </span>
+
+            <details className="disclosure" style={{ marginTop: 6 }}>
+              <summary>How to copy your wowthing.org cookie</summary>
+              <ol className="disclosure-body small-muted" style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                <li>Open wowthing.org while signed in and open browser DevTools (F12).</li>
+                <li>Go to Application (Chrome/Edge) or Storage (Firefox) → Cookies → https://wowthing.org.</li>
+                <li>Copy the value of <code>.AspNetCore.Identity.Application</code> and paste it above.</li>
+              </ol>
+            </details>
           </div>
         )}
       </form>
 
       {error && (
-        <div className="banner error" role="alert">
+        <div id="wt-user-error" className="banner error" role="alert">
           {error}
         </div>
       )}
 
-      {userData?.notices?.map((n, i) => (
-        <div key={i} className="banner warn" role="status">
-          {n}
+      {userData?.notices && userData.notices.length > 0 && (
+        <div role="status" aria-live="polite">
+          {userData.notices.map((n, i) => (
+            <div key={i} className="banner warn">
+              {n}
+            </div>
+          ))}
         </div>
-      ))}
+      )}
 
       {userData && (
         <div style={{ marginTop: 14 }}>
-          <div className="form-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="small-muted">
-              Loaded <strong>{userData.characters.length}</strong> characters for{' '}
-              <strong>{userData.username}</strong> ({userData.publicMode ? 'Public' : 'Private'})
+          <div className="form-row" style={{ justifyContent: 'space-between', alignItems: 'flex-end' }}>
+            <span className="small-muted" role="status" aria-live="polite">
+              {filter.trim() ? (
+                <>
+                  Showing <strong>{filteredChars.length}</strong> of <strong>{totalChars}</strong> characters for{' '}
+                  <strong>{userData.username}</strong> ({userData.publicMode ? 'Public' : 'Private'})
+                </>
+              ) : (
+                <>
+                  Loaded <strong>{totalChars}</strong> characters for{' '}
+                  <strong>{userData.username}</strong> ({userData.publicMode ? 'Public' : 'Private'})
+                </>
+              )}
             </span>
-            <input
-              type="text"
-              aria-label="Filter characters"
-              placeholder="Filter characters…"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              style={{ maxWidth: 240 }}
-            />
+            <div className="field" style={{ maxWidth: 260, flex: '0 1 260px' }}>
+              <label htmlFor="wt-char-filter">Filter characters</label>
+              <input
+                id="wt-char-filter"
+                type="text"
+                placeholder="Name, realm, class, or spec…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            </div>
           </div>
 
-          <div className="char-list">
-            {filteredChars.map((ch) => (
-              <button
-                key={ch.id}
-                type="button"
-                className={`char-card ${selectedCharId === ch.id ? 'selected' : ''}`}
-                aria-pressed={selectedCharId === ch.id}
-                onClick={() => onSelectCharacter(ch)}
-              >
-                <div className="char-name">
-                  {ch.name} <span className="small-muted">({ch.equippedItemLevel})</span>
-                </div>
-                <div className="char-meta">
-                  Lv {ch.level} {ch.specName} {ch.className}
-                </div>
-                <div className="char-meta">
-                  {ch.realmName} ({ch.region.toUpperCase()}) · {ch.bagItems.length} bag items
-                </div>
-              </button>
-            ))}
-          </div>
+          {filteredChars.length === 0 ? (
+            <p className="small-muted" role="status" style={{ marginTop: 12 }}>
+              No characters match &ldquo;{filter}&rdquo;.
+            </p>
+          ) : (
+            <div className="char-list">
+              {filteredChars.map((ch) => {
+                const isSelected = selectedCharId === ch.id;
+                const isPending = pendingCharId === ch.id;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    className={`char-card ${isSelected ? 'selected' : ''} ${isPending ? 'pending' : ''}`}
+                    aria-pressed={isSelected}
+                    aria-busy={isPending}
+                    onClick={() => onSelectCharacter(ch)}
+                  >
+                    <div className="char-name">
+                      {ch.name}{' '}
+                      <span className="small-muted">
+                        (ilvl {ch.equippedItemLevel})
+                      </span>
+                      {isPending && <span className="small-muted"> · Loading…</span>}
+                    </div>
+                    <div className="char-meta">
+                      Lv {ch.level} {ch.specName} {ch.className}
+                    </div>
+                    <div className="char-meta">
+                      {ch.realmName} ({ch.region.toUpperCase()}) · {ch.bagItems.length} bag items
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </section>
   );
 }
-
