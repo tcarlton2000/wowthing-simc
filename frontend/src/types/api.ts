@@ -121,6 +121,8 @@ export interface CharacterProfile {
   completedAchievements?: Record<string, number>;
   publicMode: boolean;
   warnings?: string[];
+  lastApiModified?: number;
+  lastSeenAddon?: number;
   fetchedAt: string;
 }
 
@@ -128,6 +130,8 @@ export interface UserCharactersResponse {
   username: string;
   publicMode: boolean;
   warbankGold: number;
+  lastApiCheck?: string;
+  lastModified?: number;
   characters: CharacterProfile[];
   notices?: string[];
 }

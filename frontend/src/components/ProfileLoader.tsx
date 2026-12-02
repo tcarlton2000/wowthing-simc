@@ -1,9 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import type { CharacterProfile, UserCharactersResponse } from '../types/api';
+import {
+  formatCharacterUpdateTooltip,
+  formatRelativeTime,
+  getCharacterLastUpdated,
+  getProfileLastUpdated,
+} from '../utils/time';
 
 const STORAGE_USERNAME_KEY = 'wowthing-simc.username';
 const STORAGE_COOKIE_KEY = 'wowthing-simc.sessionCookie';
 const STORAGE_PERSIST_COOKIE_KEY = 'wowthing-simc.persistCookie';
+const STORAGE_SORT_KEY = 'wowthing-simc.charSort';
+
+type CharSortOrder = 'updated' | 'ilvl' | 'name';
+
+function loadInitialSort(): CharSortOrder {
+  const saved = readStorage(window.localStorage, STORAGE_SORT_KEY);
+  if (saved === 'updated' || saved === 'ilvl' || saved === 'name') {
+    return saved;
+  }
+  return 'updated';
+}
+
+function compareByLevelAndIlvl(a: CharacterProfile, b: CharacterProfile): number {
+  if (a.level !== b.level) return b.level - a.level;
+  if (a.equippedItemLevel !== b.equippedItemLevel) return b.equippedItemLevel - a.equippedItemLevel;
+  return a.name.localeCompare(b.name);
+}
 
 function readStorage(storage: Storage | undefined, key: string): string {
   try {
@@ -70,6 +93,11 @@ export function ProfileLoader({
   const [showPrivate, setShowPrivate] = useState<boolean>(() => Boolean(loadInitialCookie()));
   const [revealCookie, setRevealCookie] = useState(false);
   const [filter, setFilter] = useState('');
+  const [sortBy, setSortBy] = useState<CharSortOrder>(() => loadInitialSort());
+
+  useEffect(() => {
+    writeStorage(window.localStorage, STORAGE_SORT_KEY, sortBy);
+  }, [sortBy]);
 
   useEffect(() => {
     writeStorage(window.localStorage, STORAGE_USERNAME_KEY, username);
@@ -102,17 +130,35 @@ export function ProfileLoader({
     onFetchUser(username.trim(), sessionCookie.trim());
   };
 
-  const totalChars = userData?.characters.length ?? 0;
-  const filteredChars = (userData?.characters ?? []).filter((ch) => {
-    if (!filter.trim()) return true;
-    const q = filter.toLowerCase();
-    return (
-      ch.name.toLowerCase().includes(q) ||
-      ch.realmName.toLowerCase().includes(q) ||
-      ch.className.toLowerCase().includes(q) ||
-      ch.specName.toLowerCase().includes(q)
-    );
-  });
+  const allChars = userData?.characters ?? [];
+  const maxLevel = allChars.reduce((max, ch) => Math.max(max, ch.level), 0);
+  const maxLevelChars = maxLevel > 0 ? allChars.filter((ch) => ch.level === maxLevel) : allChars;
+  const totalChars = maxLevelChars.length;
+  const profileUpdatedSec = userData ? getProfileLastUpdated(userData) : 0;
+  const filteredChars = maxLevelChars
+    .filter((ch) => {
+      if (!filter.trim()) return true;
+      const q = filter.toLowerCase();
+      return (
+        ch.name.toLowerCase().includes(q) ||
+        ch.realmName.toLowerCase().includes(q) ||
+        ch.className.toLowerCase().includes(q) ||
+        ch.specName.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (sortBy === 'updated') {
+        const diff = getCharacterLastUpdated(b) - getCharacterLastUpdated(a);
+        if (diff !== 0) return diff;
+        return compareByLevelAndIlvl(a, b);
+      }
+      if (sortBy === 'name') {
+        const nameDiff = a.name.localeCompare(b.name);
+        if (nameDiff !== 0) return nameDiff;
+        return a.realmName.localeCompare(b.realmName);
+      }
+      return compareByLevelAndIlvl(a, b);
+    });
 
   return (
     <section className="card" aria-labelledby="profile-loader-heading">
@@ -239,25 +285,50 @@ export function ProfileLoader({
             <span className="small-muted" role="status" aria-live="polite">
               {filter.trim() ? (
                 <>
-                  Showing <strong>{filteredChars.length}</strong> of <strong>{totalChars}</strong> characters for{' '}
+                  Showing <strong>{filteredChars.length}</strong> of <strong>{totalChars}</strong>{' '}
+                  {maxLevel > 0 ? `max-level (Lv ${maxLevel}) characters` : 'characters'} for{' '}
                   <strong>{userData.username}</strong> ({userData.publicMode ? 'Public' : 'Private'})
                 </>
               ) : (
                 <>
-                  Loaded <strong>{totalChars}</strong> characters for{' '}
+                  Loaded <strong>{totalChars}</strong>{' '}
+                  {maxLevel > 0 ? `max-level (Lv ${maxLevel}) characters` : 'characters'} for{' '}
                   <strong>{userData.username}</strong> ({userData.publicMode ? 'Public' : 'Private'})
                 </>
               )}
+              {profileUpdatedSec > 0 && (
+                <>
+                  {' '}
+                  ·{' '}
+                  <span title={`Last updated: ${new Date(profileUpdatedSec * 1000).toLocaleString()}`}>
+                    Updated {formatRelativeTime(profileUpdatedSec)}
+                  </span>
+                </>
+              )}
             </span>
-            <div className="field" style={{ maxWidth: 260, flex: '0 1 260px' }}>
-              <label htmlFor="wt-char-filter">Filter characters</label>
-              <input
-                id="wt-char-filter"
-                type="text"
-                placeholder="Name, realm, class, or spec…"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-              />
+            <div className="form-row" style={{ gap: 10, alignItems: 'flex-end' }}>
+              <div className="field" style={{ minWidth: 165, flex: '0 1 180px' }}>
+                <label htmlFor="wt-char-sort">Sort by</label>
+                <select
+                  id="wt-char-sort"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as CharSortOrder)}
+                >
+                  <option value="updated">Recently Updated</option>
+                  <option value="ilvl">Item Level</option>
+                  <option value="name">Name (A–Z)</option>
+                </select>
+              </div>
+              <div className="field" style={{ maxWidth: 260, flex: '0 1 260px' }}>
+                <label htmlFor="wt-char-filter">Filter characters</label>
+                <input
+                  id="wt-char-filter"
+                  type="text"
+                  placeholder="Name, realm, class, or spec…"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+              </div>
             </div>
           </div>
 
@@ -270,6 +341,8 @@ export function ProfileLoader({
               {filteredChars.map((ch) => {
                 const isSelected = selectedCharId === ch.id;
                 const isPending = pendingCharId === ch.id;
+                const charUpdatedSec = getCharacterLastUpdated(ch);
+                const updateTooltip = formatCharacterUpdateTooltip(ch);
                 return (
                   <button
                     key={ch.id}
@@ -292,6 +365,11 @@ export function ProfileLoader({
                     <div className="char-meta">
                       {ch.realmName} ({ch.region.toUpperCase()}) · {ch.bagItems.length} bag items
                     </div>
+                    {charUpdatedSec > 0 && (
+                      <div className="char-meta" title={updateTooltip}>
+                        Updated {formatRelativeTime(charUpdatedSec)}
+                      </div>
+                    )}
                   </button>
                 );
               })}

@@ -350,6 +350,7 @@ func ParseUserData(raw []byte, username string, staticMeta *StaticMetadata, item
 	var doc struct {
 		Public        bool              `json:"public"`
 		WarbankGold   int64             `json:"warbankGold"`
+		LastApiCheck  *string           `json:"lastApiCheck"`
 		CharactersRaw []json.RawMessage `json:"charactersRaw"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -359,11 +360,26 @@ func ParseUserData(raw []byte, username string, staticMeta *StaticMetadata, item
 		return nil, fmt.Errorf("%w: missing charactersRaw array", ErrSchemaDrift)
 	}
 
+	var lastApiCheck *time.Time
+	if doc.LastApiCheck != nil && strings.TrimSpace(*doc.LastApiCheck) != "" {
+		rawTS := strings.TrimSpace(*doc.LastApiCheck)
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.999999999", "2006-01-02T15:04:05"} {
+			if parsedTS, err := time.Parse(layout, rawTS); err == nil {
+				utc := parsedTS.UTC()
+				if utc.Year() > 1970 {
+					lastApiCheck = &utc
+				}
+				break
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	resp := &UserCharactersResponse{
 		Username:          username,
 		PublicMode:        doc.Public,
 		WarbankGold:       doc.WarbankGold,
+		LastApiCheck:      lastApiCheck,
 		Characters:        make([]CharacterProfile, 0, len(doc.CharactersRaw)),
 		CompletedAchieves: achievements,
 	}
@@ -373,12 +389,27 @@ func ParseUserData(raw []byte, username string, staticMeta *StaticMetadata, item
 			"Loaded in wowthing.org public mode: wowthing.org omits bag items and zeroes character gold on unauthenticated public endpoints (and omits currencies unless PublicCurrencies is enabled). Provide your wowthing.org session cookie for full bag gear, gold, and currencies.")
 	}
 
+	maxLevel := 0
 	for idx, rawChar := range doc.CharactersRaw {
 		char, err := parseCharacterArray(rawChar, doc.Public, doc.WarbankGold, staticMeta, itemMeta, achievements, now)
 		if err != nil {
 			return nil, fmt.Errorf("character[%d]: %w", idx, err)
 		}
+		if char.Level > maxLevel {
+			maxLevel = char.Level
+		}
 		resp.Characters = append(resp.Characters, char)
+	}
+
+	// Limit roster to max-level characters only.
+	if maxLevel > 0 {
+		filtered := resp.Characters[:0]
+		for _, ch := range resp.Characters {
+			if ch.Level == maxLevel {
+				filtered = append(filtered, ch)
+			}
+		}
+		resp.Characters = filtered
 	}
 
 	// Sort characters by level desc, equipped ilvl desc, name asc.
@@ -413,7 +444,7 @@ func parseCharacterArray(
 	}
 
 	var id, activeSpecID, level, classID, equippedIlvl, faction, raceID, realmID int
-	var gold int64
+	var gold, lastApiModified, lastSeenAddon int64
 	var name string
 
 	if err := json.Unmarshal(arr[0], &id); err != nil {
@@ -430,6 +461,15 @@ func parseCharacterArray(
 	_ = json.Unmarshal(arr[15], &raceID)
 	_ = json.Unmarshal(arr[16], &realmID)
 	_ = json.Unmarshal(arr[18], &gold)
+	_ = json.Unmarshal(arr[22], &lastApiModified)
+	_ = json.Unmarshal(arr[23], &lastSeenAddon)
+	// Clamp negative C# DateTimeOffset.MinValue sentinels (-62135596800) to 0.
+	if lastApiModified < 0 {
+		lastApiModified = 0
+	}
+	if lastSeenAddon < 0 {
+		lastSeenAddon = 0
+	}
 
 	char := CharacterProfile{
 		ID:                id,
@@ -450,6 +490,8 @@ func parseCharacterArray(
 		CompletedAchieves: achievements,
 		PublicMode:        publicMode,
 		TalentSource:      "missing",
+		LastApiModified:   lastApiModified,
+		LastSeenAddon:     lastSeenAddon,
 		FetchedAt:         fetchedAt,
 	}
 

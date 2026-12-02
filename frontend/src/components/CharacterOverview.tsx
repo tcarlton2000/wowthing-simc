@@ -1,4 +1,9 @@
 import type { CharacterProfile, GearItem, SeasonRules } from '../types/api';
+import {
+  formatCharacterUpdateTooltip,
+  formatRelativeTime,
+  getCharacterLastUpdated,
+} from '../utils/time';
 
 const SLOT_LABELS: Record<number, string> = {
   1: 'Head',
@@ -43,14 +48,23 @@ export function CharacterOverview({
     .sort((a, b) => a[0] - b[0]);
 
   const availableSpecs = character.availableSpecs ?? [];
+  const lastUpdatedSec = getCharacterLastUpdated(character);
+  const updateTooltip = formatCharacterUpdateTooltip(character);
 
   return (
     <section className="card" aria-labelledby="char-overview-heading" aria-busy={Boolean(switchingSpec)}>
       <div className="form-row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <h2 id="char-overview-heading" style={{ margin: 0 }}>
-          2. <span className={`class-${character.classId}`}>{character.name}</span> — {character.specName}{' '}
-          {character.className} ({character.realmName}-{character.region.toUpperCase()})
-        </h2>
+        <div>
+          <h2 id="char-overview-heading" style={{ margin: 0 }}>
+            2. <span className={`class-${character.classId}`}>{character.name}</span> — {character.specName}{' '}
+            {character.className} ({character.realmName}-{character.region.toUpperCase()})
+          </h2>
+          {lastUpdatedSec > 0 && (
+            <div className="small-muted" style={{ marginTop: 4 }} title={updateTooltip}>
+              WoWthing data updated {formatRelativeTime(lastUpdatedSec)}
+            </div>
+          )}
+        </div>
 
         {availableSpecs.length > 0 && (
           <div className="field" style={{ maxWidth: 340, flex: '0 1 340px' }}>

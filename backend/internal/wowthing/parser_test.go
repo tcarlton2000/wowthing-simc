@@ -566,4 +566,94 @@ func TestTalentResolver_SecurityAndFallback(t *testing.T) {
 	}
 }
 
+func TestParseUserData_TimestampsAndRedirectModified(t *testing.T) {
+	staticMeta, err := ParseStaticMetadata(makeSyntheticStaticJSON(), "statichash")
+	if err != nil {
+		t.Fatalf("ParseStaticMetadata: %v", err)
+	}
+	itemMeta, err := ParseItemMetadata(makeSyntheticItemJSON(), "itemhash")
+	if err != nil {
+		t.Fatalf("ParseItemMetadata: %v", err)
+	}
+
+	// Character with valid addon/API timestamps + one with C# DateTimeOffset.MinValue sentinel.
+	charFresh := makeSyntheticCharacterArray(false, true)
+	charFresh[0] = 201
+	charFresh[1] = "FreshChar"
+	charFresh[22] = int64(1764600000)
+	charFresh[23] = int64(1764630000)
+
+	charNeverSeen := makeSyntheticCharacterArray(false, true)
+	charNeverSeen[0] = 202
+	charNeverSeen[1] = "SentinelChar"
+	charNeverSeen[22] = int64(-62135596800)
+	charNeverSeen[23] = int64(-62135596800)
+
+	charLowLevel := makeSyntheticCharacterArray(false, true)
+	charLowLevel[0] = 203
+	charLowLevel[1] = "BankAlt"
+	charLowLevel[6] = 80
+	charLowLevel[23] = int64(1764639999)
+
+	payload, _ := json.Marshal(map[string]any{
+		"public":        false,
+		"warbankGold":   100,
+		"lastApiCheck":  "2026-12-01T18:30:00",
+		"charactersRaw": []any{charFresh, charNeverSeen, charLowLevel},
+	})
+
+	resp, err := ParseUserData(payload, "tester", staticMeta, itemMeta, nil)
+	if err != nil {
+		t.Fatalf("ParseUserData failed: %v", err)
+	}
+	if resp.LastApiCheck == nil || resp.LastApiCheck.Year() != 2026 {
+		t.Fatalf("expected LastApiCheck parsed to 2026, got %v", resp.LastApiCheck)
+	}
+	if len(resp.Characters) != 2 {
+		t.Fatalf("expected only 2 max-level characters (excluding Lv 80 BankAlt), got %d", len(resp.Characters))
+	}
+	byName := map[string]CharacterProfile{}
+	for _, ch := range resp.Characters {
+		byName[ch.Name] = ch
+	}
+	if _, found := byName["BankAlt"]; found {
+		t.Fatalf("expected lower-level BankAlt to be filtered out")
+	}
+	if byName["FreshChar"].LastApiModified != 1764600000 || byName["FreshChar"].LastSeenAddon != 1764630000 {
+		t.Fatalf("unexpected timestamps on FreshChar: api=%d addon=%d", byName["FreshChar"].LastApiModified, byName["FreshChar"].LastSeenAddon)
+	}
+	if byName["SentinelChar"].LastApiModified != 0 || byName["SentinelChar"].LastSeenAddon != 0 {
+		t.Fatalf("expected negative sentinel timestamps clamped to 0, got api=%d addon=%d", byName["SentinelChar"].LastApiModified, byName["SentinelChar"].LastSeenAddon)
+	}
+
+	// Verify Client.FetchUser captures {modified} from 302 redirect URL.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/static-enUS.00000000000000000000000000000000.json":
+			w.Write(makeSyntheticStaticJSON())
+		case "/api/item-enUS.00000000000000000000000000000000.json":
+			w.Write(makeSyntheticItemJSON())
+		case "/api/user/tester/private-0.json":
+			http.Redirect(w, r, "/api/user/tester/private-1764635000.json", http.StatusFound)
+		case "/api/user/tester/private-1764635000.json":
+			w.Write(payload)
+		case "/api/user/tester/achievements-0.json":
+			w.Write([]byte(`{"achievements":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, 5*time.Second, nil, nil)
+	fetched, err := client.FetchUser(context.Background(), "tester", "fake-cookie")
+	if err != nil {
+		t.Fatalf("FetchUser failed: %v", err)
+	}
+	if fetched.LastModified != 1764635000 {
+		t.Fatalf("expected LastModified=1764635000 from redirect URL, got %d", fetched.LastModified)
+	}
+}
+
+
 

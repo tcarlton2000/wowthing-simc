@@ -320,6 +320,8 @@ type CharacterProfile struct {
 	CompletedAchieves   map[int]int64             `json:"completedAchievements,omitempty"`
 	PublicMode          bool                      `json:"publicMode"`
 	Warnings            []string                  `json:"warnings,omitempty"`
+	LastApiModified     int64                     `json:"lastApiModified,omitempty"`
+	LastSeenAddon       int64                     `json:"lastSeenAddon,omitempty"`
 	FetchedAt           time.Time                 `json:"fetchedAt"`
 }
 
@@ -328,6 +330,8 @@ type UserCharactersResponse struct {
 	Username          string             `json:"username"`
 	PublicMode        bool               `json:"publicMode"`
 	WarbankGold       int64              `json:"warbankGold"`
+	LastApiCheck      *time.Time         `json:"lastApiCheck,omitempty"`
+	LastModified      int64              `json:"lastModified,omitempty"`
 	Characters        []CharacterProfile `json:"characters"`
 	CompletedAchieves map[int]int64      `json:"completedAchievements,omitempty"`
 	Notices           []string           `json:"notices,omitempty"`

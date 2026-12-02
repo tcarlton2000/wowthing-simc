@@ -743,6 +743,119 @@ describe('Batch 3 UX & accessibility regressions', () => {
     // Unique spec fallback colors historical runs even before that character is in the loaded roster.
     expect(screen.getByText('Yoi')).toHaveClass('class-4');
   });
+
+  it('sorts loaded characters by Recently Updated by default, supports switching sort order, and displays update timestamps', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const makeChar = (overrides: Partial<CharacterProfile>): CharacterProfile => ({
+      id: 1,
+      name: 'Alpha',
+      realmId: 57,
+      realmName: 'Illidan',
+      realmSlug: 'illidan',
+      region: 'us',
+      level: 90,
+      classId: 4,
+      className: 'Rogue',
+      classSlug: 'rogue',
+      raceId: 1,
+      raceName: 'Human',
+      raceSlug: 'human',
+      faction: 0,
+      activeSpecId: 259,
+      specName: 'Assassination',
+      specSlug: 'assassination',
+      role: 'attack',
+      equippedItemLevel: 300,
+      gold: 1000,
+      warbankGold: 0,
+      talentLoadoutCode: 'CsP_VALID',
+      talentSource: 'battlenet',
+      equippedItems: {},
+      bagItems: [],
+      highestItemLevel: {},
+      currencies: {},
+      publicMode: false,
+      fetchedAt: new Date().toISOString(),
+      ...overrides,
+    });
+
+    const higherIlvlOlder = makeChar({
+      id: 10,
+      name: 'Zara',
+      equippedItemLevel: 320,
+      lastSeenAddon: nowSec - 7200, // 2h ago
+      lastApiModified: nowSec - 10800,
+    });
+    const lowerIlvlRecent = makeChar({
+      id: 11,
+      name: 'Bryn',
+      equippedItemLevel: 295,
+      lastSeenAddon: nowSec - 300, // 5m ago
+      lastApiModified: nowSec - 600,
+    });
+    const bankAltLowLevel = makeChar({
+      id: 12,
+      name: 'Bankmule',
+      level: 70,
+      equippedItemLevel: 120,
+      lastSeenAddon: nowSec - 240, // 4m ago (newer than Bryn's 5m, should still be hidden as sub-max-level)
+    });
+
+    render(
+      <>
+        <ProfileLoader
+          loading={false}
+          error={null}
+          userData={{
+            username: 'tcarlton',
+            publicMode: false,
+            warbankGold: 0,
+            lastModified: nowSec - 180,
+            characters: [higherIlvlOlder, lowerIlvlRecent, bankAltLowLevel],
+          }}
+          selectedCharId={11}
+          onFetchUser={vi.fn()}
+          onSelectCharacter={vi.fn()}
+        />
+        <CharacterOverview
+          character={lowerIlvlRecent}
+          rules={null}
+          warbandDiscounts={{}}
+          excludedIds={new Set()}
+          onToggleBagItem={vi.fn()}
+          onSelectSpec={vi.fn()}
+        />
+      </>
+    );
+
+    // Profile summary and overview show relative update timestamps and max-level count.
+    expect(screen.getByText(/max-level \(Lv 90\) characters/i)).toBeInTheDocument();
+    expect(screen.getByText(/Updated 3m ago/i)).toBeInTheDocument();
+    expect(screen.getByText(/WoWthing data updated 5m ago/i)).toBeInTheDocument();
+    expect(screen.queryByText('Bankmule')).not.toBeInTheDocument();
+
+    const getCardOrder = () =>
+      screen
+        .getAllByRole('button')
+        .filter((b) => b.classList.contains('char-card'))
+        .map((b) => b.textContent ?? '');
+
+    // Default sort is Recently Updated: Bryn (5m ago) before Zara (2h ago); Bankmule excluded.
+    expect(getCardOrder()).toHaveLength(2);
+    expect(getCardOrder()[0]).toContain('Bryn');
+    expect(getCardOrder()[1]).toContain('Zara');
+
+    // Switch to Level & ilvl: Zara (320) before Bryn (295).
+    const sortSelect = screen.getByLabelText(/Sort by/i);
+    fireEvent.change(sortSelect, { target: { value: 'ilvl' } });
+    expect(getCardOrder()[0]).toContain('Zara');
+    expect(getCardOrder()[1]).toContain('Bryn');
+
+    // Switch to Name (A–Z): Bryn before Zara.
+    fireEvent.change(sortSelect, { target: { value: 'name' } });
+    expect(getCardOrder()[0]).toContain('Bryn');
+    expect(getCardOrder()[1]).toContain('Zara');
+  });
 });
 
 

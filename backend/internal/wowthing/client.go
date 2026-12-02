@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,10 @@ var (
 	ErrUpstreamFailed = errors.New("wowthing upstream request failed")
 )
 
-var hashFromURLRe = regexp.MustCompile(`\.([0-9a-fA-F]{32})\.json`)
+var (
+	hashFromURLRe     = regexp.MustCompile(`\.([0-9a-fA-F]{32})\.json`)
+	modifiedFromURLRe = regexp.MustCompile(`/(?:public|private)-(\d+)\.json(?:$|\?)`)
+)
 
 const metadataCacheTTL = 6 * time.Hour
 
@@ -97,7 +101,7 @@ func (c *Client) FetchUser(ctx context.Context, usernameInput, sessionCookie str
 	}
 
 	userURL := fmt.Sprintf("%s/api/user/%s/%s-0.json", c.baseURL, username, access)
-	rawUser, statusCode, _, err := c.doGet(ctx, userURL, cookieHeader)
+	rawUser, statusCode, finalURL, err := c.doGet(ctx, userURL, cookieHeader)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUpstreamFailed, err)
 	}
@@ -124,6 +128,11 @@ func (c *Client) FetchUser(ctx context.Context, usernameInput, sessionCookie str
 	parsed, err := ParseUserData(rawUser, username, staticMeta, itemMeta, achievements)
 	if err != nil {
 		return nil, err
+	}
+	if m := modifiedFromURLRe.FindStringSubmatch(finalURL); len(m) == 2 {
+		if mod, parseErr := strconv.ParseInt(m[1], 10, 64); parseErr == nil && mod > 0 {
+			parsed.LastModified = mod
+		}
 	}
 
 	return parsed, nil
