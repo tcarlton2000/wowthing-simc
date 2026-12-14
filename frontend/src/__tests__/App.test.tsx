@@ -930,6 +930,92 @@ describe('Batch 3 UX & accessibility regressions', () => {
     fireEvent.change(screen.getByLabelText(/Per page/i), { target: { value: '25' } });
     expect(onPageSizeChange).toHaveBeenCalledWith(25);
   });
+
+  it('highlights high-water bootstrap fodder steps in the Upgrade Shopping List', () => {
+    const job: SimJob = {
+      id: 'boot-1',
+      characterName: 'Yoi',
+      realmSlug: 'thunderhorn',
+      region: 'us',
+      specName: 'Assassination',
+      upgradeMode: 'all-currency',
+      status: 'completed',
+      stage: 'done',
+      progressPct: 100,
+      totalCombinations: 10,
+      settingsJson: '{}',
+      createdAt: 1700000000,
+      updatedAt: 1700000010,
+    };
+    const result: OptimizationResult = {
+      baselineDps: 170000,
+      winning: {
+        candidateId: 'c_1',
+        meanDps: 172000,
+        dpsDelta: 2000,
+        dpsDeltaPct: 1.18,
+        swaps: [],
+        budget: {
+          affordable: true,
+          totalGoldCost: 70,
+          crestsSpent: { '3444': 20 },
+          steps: [
+            {
+              instanceId: 'bag-t-1',
+              itemId: 279999,
+              itemName: 'Fodder Champion Trinket',
+              slotName: 'trinket',
+              trackName: 'Champion',
+              fromRank: 5,
+              toRank: 6,
+              fromItemLevel: 305,
+              toItemLevel: 308,
+              crestCurrencyId: 3444,
+              crestName: 'Champion Mistcrest',
+              crestCost: 20,
+              goldCost: 30,
+              isBootstrap: true,
+            },
+            {
+              instanceId: 'eq-13',
+              itemId: 265657,
+              itemName: 'Hero Trinket',
+              slotName: 'trinket1',
+              trackName: 'Hero',
+              fromRank: 1,
+              toRank: 2,
+              fromItemLevel: 305,
+              toItemLevel: 308,
+              crestCurrencyId: 3445,
+              crestName: 'Hero Mistcrest',
+              crestCost: 0,
+              goldCost: 40,
+            },
+          ],
+        },
+      },
+      topCandidates: [],
+      totalCombinations: 10,
+      rawSearchSpace: 10,
+      pruned: false,
+      durationMs: 500,
+    };
+
+    render(
+      <SimResults
+        job={job}
+        result={result}
+        history={[job]}
+        onCancel={vi.fn()}
+        onSelectHistory={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Fodder Champion Trinket')).toBeInTheDocument();
+    expect(screen.getByText(/\(bag fodder\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Upgrade first to unlock 308 slot discount \(not equipped\)/i)).toBeInTheDocument();
+    expect(screen.getByText('0 (Gold-only)')).toBeInTheDocument();
+  });
 });
 
 

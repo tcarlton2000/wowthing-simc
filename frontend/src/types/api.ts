@@ -258,6 +258,7 @@ export interface UpgradeStep {
   crestName?: string;
   crestCost: number;
   goldCost: number;
+  isBootstrap?: boolean;
 }
 
 export interface BudgetSummary {

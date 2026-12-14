@@ -57,7 +57,7 @@ func DefaultMidnightSeason2Rules() SeasonRules {
 				GoldPerRank:         10,
 				ItemLevels:          []int{266, 269, 272, 276, 279, 282},
 				WarbandDiscountIlvl: 282,
-				WarbandAchieveIDs:   []int{},
+				WarbandAchieveIDs:   []int{62410}, // Adventurer of the Mist
 			},
 			{
 				TrackID:             972,
@@ -69,7 +69,7 @@ func DefaultMidnightSeason2Rules() SeasonRules {
 				GoldPerRank:         20,
 				ItemLevels:          []int{279, 282, 285, 289, 292, 295},
 				WarbandDiscountIlvl: 295,
-				WarbandAchieveIDs:   []int{},
+				WarbandAchieveIDs:   []int{62411}, // Veteran of the Mist
 			},
 			{
 				TrackID:             973,
@@ -81,7 +81,7 @@ func DefaultMidnightSeason2Rules() SeasonRules {
 				GoldPerRank:         30,
 				ItemLevels:          []int{292, 295, 298, 302, 305, 308},
 				WarbandDiscountIlvl: 308,
-				WarbandAchieveIDs:   []int{},
+				WarbandAchieveIDs:   []int{62412}, // Champion of the Mist
 			},
 			{
 				TrackID:             974,
@@ -93,7 +93,7 @@ func DefaultMidnightSeason2Rules() SeasonRules {
 				GoldPerRank:         40,
 				ItemLevels:          []int{305, 308, 311, 315, 318, 321},
 				WarbandDiscountIlvl: 321,
-				WarbandAchieveIDs:   []int{},
+				WarbandAchieveIDs:   []int{62414}, // Hero of the Mist
 			},
 			{
 				TrackID:             978,
@@ -104,8 +104,8 @@ func DefaultMidnightSeason2Rules() SeasonRules {
 				CrestsPerRank:       20,
 				GoldPerRank:         50,
 				ItemLevels:          []int{318, 321, 324, 328, 331, 334},
-				WarbandDiscountIlvl: 334,
-				WarbandAchieveIDs:   []int{},
+				WarbandDiscountIlvl: 331,
+				WarbandAchieveIDs:   []int{62416}, // Myth of the Mist
 			},
 		},
 	}
@@ -155,9 +155,25 @@ func LoadOrSeedRules(ctx context.Context, store *db.Store) (SeasonRules, error) 
 	if err := json.Unmarshal([]byte(raw), &loaded); err != nil {
 		return defaults, fmt.Errorf("decode stored upgrade rules: %w", err)
 	}
+	migrated := false
 	if loaded.CatalystCurrencyID == 0 {
 		loaded.CatalystCurrencyID = defaults.CatalystCurrencyID
 		loaded.CatalystCurrencyName = defaults.CatalystCurrencyName
+		migrated = true
+	}
+	for i := range loaded.Tracks {
+		if def, ok := defaults.TrackByID(loaded.Tracks[i].TrackID); ok {
+			if len(loaded.Tracks[i].WarbandAchieveIDs) == 0 && len(def.WarbandAchieveIDs) > 0 {
+				loaded.Tracks[i].WarbandAchieveIDs = append([]int(nil), def.WarbandAchieveIDs...)
+				loaded.Tracks[i].WarbandDiscountIlvl = def.WarbandDiscountIlvl
+				migrated = true
+			}
+		}
+	}
+	if migrated {
+		if encoded, err := json.Marshal(loaded); err == nil {
+			_ = store.PutUpgradeRulesJSON(ctx, DefaultSeasonKey, string(encoded))
+		}
 	}
 	return loaded, nil
 }

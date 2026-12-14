@@ -1471,6 +1471,350 @@ exit 0
 	}
 }
 
+func TestAllCurrency_PreservesZeroCrestBaselineAcrossAllTrimmers(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+	makeHero := func(inst string, slot, inv, itemID, classID, subID int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        "equipped",
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          fmt.Sprintf("Hero %s", inst),
+			ItemLevel:     305,
+			Quality:       4,
+			InventoryType: inv,
+			ClassID:       classID,
+			SubclassID:    subID,
+			PrimaryStat:   PrimaryStatAgility,
+			BonusIDs:      []int{heroBonuses[0]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       974,
+				TrackName:     "Hero",
+				CurrentRank:   1,
+				MaxRank:       6,
+				BonusID:       heroBonuses[0],
+				TrackBonusIDs: heroBonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	// Reproduce Yoi (Assassination Rogue, 16 Hero 1/6 slots) with 80 Hero crests:
+	// enough to upgrade ONE item to 5/6 (80 crests), NOT all 16 slots simultaneously.
+	// Previously, applyPinAndCap, applyPairPoolCap, buildWeaponCombinations, and keepBaselineAndTop
+	// kept only top crest-upgraded ranks and dropped the 0-crest baselines, collapsing the beam to 0!
+	rogue := wowthing.CharacterProfile{
+		Name:         "Yoi",
+		Level:        90,
+		ClassID:      4,
+		ClassSlug:    "rogue",
+		RaceSlug:     "blood_elf",
+		ActiveSpecID: 259, // Assassination
+		SpecName:     "Assassination",
+		SpecSlug:     "assassination",
+		Role:              "attack",
+		Gold:              50000,
+		CompletedAchieves: map[int]int64{62411: 1796000000}, // Veteran of the Mist (account-wide 50% Veteran discount)
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3445: {CurrencyID: 3445, Quantity: 80}, // Hero Mistcrest (4 ranks max total)
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead:      makeHero("eq-1", wowthing.SlotHead, wowthing.InvHead, 260001, ItemClassArmor, ArmorLeather),
+			wowthing.SlotNeck:      makeHero("eq-2", wowthing.SlotNeck, wowthing.InvNeck, 260002, ItemClassArmor, ArmorMisc),
+			wowthing.SlotShoulders: makeHero("eq-3", wowthing.SlotShoulders, wowthing.InvShoulders, 260003, ItemClassArmor, ArmorLeather),
+			wowthing.SlotBack:      makeHero("eq-15", wowthing.SlotBack, wowthing.InvBack, 260015, ItemClassArmor, ArmorCloth),
+			wowthing.SlotChest:     makeHero("eq-5", wowthing.SlotChest, wowthing.InvChest, 260005, ItemClassArmor, ArmorLeather),
+			wowthing.SlotWrist:     makeHero("eq-9", wowthing.SlotWrist, wowthing.InvWrist, 260009, ItemClassArmor, ArmorLeather),
+			wowthing.SlotHands:     makeHero("eq-10", wowthing.SlotHands, wowthing.InvHands, 260010, ItemClassArmor, ArmorLeather),
+			wowthing.SlotWaist:     makeHero("eq-6", wowthing.SlotWaist, wowthing.InvWaist, 260006, ItemClassArmor, ArmorLeather),
+			wowthing.SlotLegs:      makeHero("eq-7", wowthing.SlotLegs, wowthing.InvLegs, 260007, ItemClassArmor, ArmorLeather),
+			wowthing.SlotFeet:      makeHero("eq-8", wowthing.SlotFeet, wowthing.InvFeet, 260008, ItemClassArmor, ArmorLeather),
+			wowthing.SlotRing1:     makeHero("eq-11", wowthing.SlotRing1, wowthing.InvFinger, 260011, ItemClassArmor, ArmorMisc),
+			wowthing.SlotRing2:     makeHero("eq-12", wowthing.SlotRing2, wowthing.InvFinger, 260012, ItemClassArmor, ArmorMisc),
+			wowthing.SlotTrinket1:  makeHero("eq-13", wowthing.SlotTrinket1, wowthing.InvTrinket, 260013, ItemClassArmor, ArmorMisc),
+			wowthing.SlotTrinket2:  makeHero("eq-14", wowthing.SlotTrinket2, wowthing.InvTrinket, 260014, ItemClassArmor, ArmorMisc),
+			wowthing.SlotMainHand:  makeHero("eq-16", wowthing.SlotMainHand, wowthing.InvOneHand, 260016, ItemClassWeapon, WeaponDagger),
+			wowthing.SlotOffHand:   makeHero("eq-17", wowthing.SlotOffHand, wowthing.InvOneHand, 260017, ItemClassWeapon, WeaponDagger),
+		},
+	}
+
+	// Simulate Stage 0 scores where higher ranks score higher on every slot, with MainHand dagger highest value.
+	slotHW := upgrades.ResolveSlotHighWater(rogue)
+	variantDPS := make(map[string]float64)
+	for slot, it := range rogue.EquippedItems {
+		mult := 100.0
+		if slot == wowthing.SlotMainHand {
+			mult = 500.0
+		}
+		for _, u := range upgrades.CandidateUpgrades(it, upgrades.ModeAllCurrency, rules, slotHW, rogue) {
+			variantDPS[VariantKey(u)] = float64(u.TargetItemLvl-it.ItemLevel) * mult
+		}
+	}
+
+	gen := GenerateLegalLoadoutsWithScores(rogue, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 100,
+	}, variantDPS)
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected non-empty legal all-currency loadouts for 16-slot Hero rogue with 80 crests, got 0")
+	}
+
+	foundUpgradedMH := false
+	for _, cand := range gen.Candidates {
+		if !cand.Budget.Affordable {
+			t.Fatalf("expected every generated candidate to be budget-affordable, got %+v", cand.Budget)
+		}
+		if mh, ok := cand.Slots[wowthing.SlotMainHand]; ok && mh.TargetItemLvl > 305 {
+			foundUpgradedMH = true
+		}
+	}
+	if !foundUpgradedMH {
+		t.Fatalf("expected beam search to preserve 0-crest budget through early slots so MainHand dagger could be upgraded")
+	}
+
+	// Also verify low-gold character (Gold=50, enough for 1 gold-only upgrade, not 16) still constructs legal loadouts.
+	lowGoldRogue := rogue
+	lowGoldRogue.Gold = 50
+	lowGoldRogue.Currencies = nil
+	lowGoldRogue.HighestItemLevel = map[int]int{
+		wowthing.RedundancyHead:           321,
+		wowthing.RedundancyNeck:           321,
+		wowthing.RedundancyShoulder:       321,
+		wowthing.RedundancyCloak:          321,
+		wowthing.RedundancyChest:          321,
+		wowthing.RedundancyWrist:          321,
+		wowthing.RedundancyHand:           321,
+		wowthing.RedundancyWaist:          321,
+		wowthing.RedundancyLegs:           321,
+		wowthing.RedundancyFeet:           321,
+		wowthing.RedundancyFinger:         321,
+		wowthing.RedundancyTrinket:        321,
+		wowthing.RedundancyOnehandWeapon:  321,
+		wowthing.RedundancyOnehandSecond:  321,
+		wowthing.RedundancyMainhandWeapon: 321,
+	}
+	genLowGold := GenerateLegalLoadouts(lowGoldRogue, rules, OptimizeOptions{
+		Mode:            upgrades.ModeGoldOnly,
+		MaxCombinations: 50,
+	})
+	if len(genLowGold.Candidates) == 0 {
+		t.Fatalf("expected low-gold character (50g) to preserve 0-gold baselines and construct legal loadouts, got 0")
+	}
+}
+
+func TestAllCurrency_WeaponBeatsRingForSharedChampionCrestsAndPreservesHeroRingAndVeteranOH(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	vetBonuses := []int{12825, 12826, 12827, 12828, 12829, 12830}
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+
+	makeTrackItem := func(inst, src string, slot, inv, itemID, classID, subID, trackID int, trackName string, bonuses []int, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          fmt.Sprintf("%s-%s", trackName, inst),
+			ItemLevel:     ilvl,
+			Quality:       4,
+			InventoryType: inv,
+			ClassID:       classID,
+			SubclassID:    subID,
+			PrimaryStat:   PrimaryStatAgility,
+			BonusIDs:      []int{bonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       trackID,
+				TrackName:     trackName,
+				CurrentRank:   rank,
+				MaxRank:       6,
+				BonusID:       bonuses[rank-1],
+				TrackBonusIDs: bonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	// Exact Yoi crest-competition scenario:
+	// - 100 Hero crests (finger1 Hero 1/6 -> 6/6 = 100)
+	// - 80 Champion crests (contested between main_hand 295->308 [+3155 DPS] and finger2 295->308 [+500 DPS])
+	// - 45 Veteran crests (off_hand 282->289 = 40 Veteran [+780 DPS])
+	// - Multiple bag swaps on armor slots so raw search space >> maxCombos*2 and beam pruning triggers.
+	yoi := wowthing.CharacterProfile{
+		Name:         "Yoi",
+		Level:        90,
+		ClassID:      4,
+		ClassSlug:    "rogue",
+		RaceSlug:     "human",
+		ActiveSpecID: 259,
+		SpecName:     "Assassination",
+		SpecSlug:     "assassination",
+		Role:              "attack",
+		Gold:              50000,
+		CompletedAchieves: map[int]int64{62411: 1796000000}, // Veteran of the Mist (account-wide 50% Veteran discount)
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3443: {CurrencyID: 3443, Quantity: 45},  // Veteran (2 ranks = 40)
+			3444: {CurrencyID: 3444, Quantity: 80},  // Champion (4 ranks = 80)
+			3445: {CurrencyID: 3445, Quantity: 100}, // Hero (5 ranks = 100)
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead:      makeTrackItem("eq-1", "equipped", wowthing.SlotHead, wowthing.InvHead, 271510, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotNeck:      makeTrackItem("eq-2", "equipped", wowthing.SlotNeck, wowthing.InvNeck, 279011, ItemClassArmor, ArmorMisc, 973, "Champion", champBonuses, 6, 308),
+			wowthing.SlotShoulders: makeTrackItem("eq-3", "equipped", wowthing.SlotShoulders, wowthing.InvShoulders, 271508, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotBack:      makeTrackItem("eq-15", "equipped", wowthing.SlotBack, wowthing.InvBack, 271505, ItemClassArmor, ArmorCloth, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotChest:     makeTrackItem("eq-5", "equipped", wowthing.SlotChest, wowthing.InvChest, 271513, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotWrist:     makeTrackItem("eq-9", "equipped", wowthing.SlotWrist, wowthing.InvWrist, 271506, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotHands:     makeTrackItem("eq-10", "equipped", wowthing.SlotHands, wowthing.InvHands, 271511, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotWaist:     makeTrackItem("eq-6", "equipped", wowthing.SlotWaist, wowthing.InvWaist, 271507, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotLegs:      makeTrackItem("eq-7", "equipped", wowthing.SlotLegs, wowthing.InvLegs, 271509, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotFeet:      makeTrackItem("eq-8", "equipped", wowthing.SlotFeet, wowthing.InvFeet, 271512, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotRing1:     makeTrackItem("eq-11", "equipped", wowthing.SlotRing1, wowthing.InvFinger, 275526, ItemClassArmor, ArmorMisc, 974, "Hero", heroBonuses, 1, 305),
+			wowthing.SlotRing2:     makeTrackItem("eq-12", "equipped", wowthing.SlotRing2, wowthing.InvFinger, 272148, ItemClassArmor, ArmorMisc, 973, "Champion", champBonuses, 2, 295),
+			wowthing.SlotTrinket1:  makeTrackItem("eq-13", "equipped", wowthing.SlotTrinket1, wowthing.InvTrinket, 265657, ItemClassArmor, ArmorMisc, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotTrinket2:  makeTrackItem("eq-14", "equipped", wowthing.SlotTrinket2, wowthing.InvTrinket, 274496, ItemClassArmor, ArmorMisc, 974, "Hero", heroBonuses, 6, 321),
+			wowthing.SlotMainHand:  makeTrackItem("eq-16", "equipped", wowthing.SlotMainHand, wowthing.InvOneHand, 272268, ItemClassWeapon, WeaponDagger, 973, "Champion", champBonuses, 2, 295),
+			wowthing.SlotOffHand:   makeTrackItem("eq-17", "equipped", wowthing.SlotOffHand, wowthing.InvOneHand, 272268, ItemClassWeapon, WeaponDagger, 972, "Veteran", vetBonuses, 2, 282),
+		},
+		BagItems: []wowthing.GearItem{
+			makeTrackItem("bag-sh-1", "bag", 1, wowthing.InvShoulders, 272244, ItemClassArmor, ArmorLeather, 973, "Champion", champBonuses, 6, 308),
+			makeTrackItem("bag-sh-2", "bag", 2, wowthing.InvShoulders, 272245, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			makeTrackItem("bag-bk-1", "bag", 3, wowthing.InvBack, 272230, ItemClassArmor, ArmorCloth, 973, "Champion", champBonuses, 6, 308),
+			makeTrackItem("bag-bk-2", "bag", 4, wowthing.InvBack, 275524, ItemClassArmor, ArmorCloth, 974, "Hero", heroBonuses, 6, 321),
+			makeTrackItem("bag-ch-1", "bag", 5, wowthing.InvChest, 272239, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			makeTrackItem("bag-ch-2", "bag", 6, wowthing.InvChest, 272240, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			makeTrackItem("bag-hd-1", "bag", 7, wowthing.InvHands, 275515, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			makeTrackItem("bag-hd-2", "bag", 8, wowthing.InvHands, 275516, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			makeTrackItem("bag-lg-1", "bag", 9, wowthing.InvLegs, 275517, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+			makeTrackItem("bag-ft-1", "bag", 10, wowthing.InvFeet, 275518, ItemClassArmor, ArmorLeather, 974, "Hero", heroBonuses, 6, 321),
+		},
+	}
+
+	slotHW := upgrades.ResolveSlotHighWater(yoi)
+	variantDPS := make(map[string]float64)
+	for _, u := range upgrades.CandidateUpgrades(yoi.EquippedItems[wowthing.SlotRing1], upgrades.ModeAllCurrency, rules, slotHW, yoi) {
+		variantDPS[VariantKey(u)] = float64(u.TargetItemLvl-305) * 80.0 // +1280 at 321
+	}
+	for _, u := range upgrades.CandidateUpgrades(yoi.EquippedItems[wowthing.SlotRing2], upgrades.ModeAllCurrency, rules, slotHW, yoi) {
+		variantDPS[VariantKey(u)] = float64(u.TargetItemLvl-295) * 40.0 // +520 at 308
+	}
+	mhCands := upgrades.CandidateUpgrades(yoi.EquippedItems[wowthing.SlotMainHand], upgrades.ModeAllCurrency, rules, slotHW, yoi)
+	ohCands := upgrades.CandidateUpgrades(yoi.EquippedItems[wowthing.SlotOffHand], upgrades.ModeAllCurrency, rules, slotHW, yoi)
+	for _, mh := range mhCands {
+		for _, oh := range ohCands {
+			combo := map[int]upgrades.UpgradedItem{
+				wowthing.SlotMainHand: mh,
+				wowthing.SlotOffHand:  oh,
+			}
+			variantDPS[WeaponComboKey(combo)] = float64(mh.TargetItemLvl-295)*240.0 + float64(oh.TargetItemLvl-282)*110.0
+		}
+	}
+
+	gen := GenerateLegalLoadoutsWithScores(yoi, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 250,
+	}, variantDPS)
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected legal candidates for Yoi all-currency scenario")
+	}
+
+	top := gen.Candidates[0]
+	mh := top.Slots[wowthing.SlotMainHand]
+	oh := top.Slots[wowthing.SlotOffHand]
+	r1 := top.Slots[wowthing.SlotRing1]
+	r2 := top.Slots[wowthing.SlotRing2]
+	if mh.TargetItemLvl != 308 {
+		t.Fatalf("expected top candidate to spend 80 Champion crests upgrading MainHand to 308 (not Ring2), got MH=%d OH=%d R1=%d R2=%d budget=%+v",
+			mh.TargetItemLvl, oh.TargetItemLvl, r1.TargetItemLvl, r2.TargetItemLvl, top.Budget)
+	}
+	if oh.TargetItemLvl != 295 {
+		t.Fatalf("expected top candidate to spend 40 Veteran crests (Warband-discounted) upgrading OffHand to 295, got OH=%d budget=%+v", oh.TargetItemLvl, top.Budget)
+	}
+	if r1.TargetItemLvl != 321 {
+		t.Fatalf("expected top candidate to keep 100 Hero crest upgrade on Ring1 (321) via track-subset retention, got R1=%d R2=%d budget=%+v",
+			r1.TargetItemLvl, r2.TargetItemLvl, top.Budget)
+	}
+	if r2.TargetItemLvl != 295 {
+		t.Fatalf("expected Ring2 to stay at 295 (0 Champion crests) when MainHand uses all 80 Champion crests, got R2=%d", r2.TargetItemLvl)
+	}
+}
+
+func TestAllCurrency_BootstrapChampionTrinketUnlocksHeroTrinketUpgrade(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+
+	makeTrinket := func(inst, src string, slot, itemID, trackID int, trackName string, bonuses []int, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          fmt.Sprintf("%s-%s", trackName, inst),
+			ItemLevel:     ilvl,
+			Quality:       4,
+			InventoryType: wowthing.InvTrinket,
+			ClassID:       ItemClassArmor,
+			SubclassID:    ArmorMisc,
+			BonusIDs:      []int{bonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       trackID,
+				TrackName:     trackName,
+				CurrentRank:   rank,
+				MaxRank:       6,
+				BonusID:       bonuses[rank-1],
+				TrackBonusIDs: bonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	// Character has 20 Hero crests + 20 Champion crests, Hero 1/6 (305) Trinket1, Hero 6/6 (321) Trinket2,
+	// and a low-DPS Champion 5/6 (305) trinket in bags. Bootstrapping the bag Champion trinket to 6/6 (308)
+	// unlocks Hero 1/6 -> 2/6 for 0 Hero crests so the 20 Hero crests can push Hero Trinket1 all the way to 3/6 (311)!
+	char := sampleCharacter()
+	char.Gold = 50000
+	char.Currencies = map[int]wowthing.CurrencyBalance{
+		3444: {CurrencyID: 3444, Quantity: 20},
+		3445: {CurrencyID: 3445, Quantity: 20},
+	}
+	char.EquippedItems[wowthing.SlotTrinket1] = makeTrinket("eq-13", "equipped", wowthing.SlotTrinket1, 265657, 974, "Hero", heroBonuses, 1, 305)
+	char.EquippedItems[wowthing.SlotTrinket2] = makeTrinket("eq-14", "equipped", wowthing.SlotTrinket2, 274496, 974, "Hero", heroBonuses, 6, 321)
+	char.BagItems = []wowthing.GearItem{
+		makeTrinket("bag-t-fodder", "bag", 1, 279999, 973, "Champion", champBonuses, 5, 305),
+	}
+
+	hw := upgrades.ResolveSlotHighWater(char)
+	scores := make(map[string]float64)
+	for _, u := range upgrades.CandidateUpgrades(char.EquippedItems[wowthing.SlotTrinket1], upgrades.ModeAllCurrency, rules, hw, char) {
+		scores[VariantKey(u)] = float64(u.TargetItemLvl-305) * 300.0
+	}
+	// Bag fodder trinket itself is terrible if equipped.
+	for _, u := range upgrades.CandidateUpgrades(char.BagItems[0], upgrades.ModeAllCurrency, rules, hw, char) {
+		scores[VariantKey(u)] = -5000.0
+	}
+
+	gen := GenerateLegalLoadoutsWithScores(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 50,
+	}, scores)
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected legal candidates")
+	}
+
+	top := gen.Candidates[0]
+	t1 := top.Slots[wowthing.SlotTrinket1]
+	if t1.BaseItem.InstanceID != "eq-13" || t1.TargetItemLvl != 311 {
+		t.Fatalf("expected Hero Trinket1 bootstrapped + upgraded to 311 (20 Champ fodder + 20 Hero), got %+v budget=%+v", t1, top.Budget)
+	}
+	if top.Budget.CrestsSpent[3444] != 20 || top.Budget.CrestsSpent[3445] != 20 {
+		t.Fatalf("expected 20 Champion + 20 Hero crests spent, got %+v", top.Budget.CrestsSpent)
+	}
+	if len(top.Budget.Steps) < 2 || !top.Budget.Steps[0].IsBootstrap || top.Budget.Steps[0].InstanceID != "bag-t-fodder" {
+		t.Fatalf("expected bag fodder bootstrap step first in shopping list, got %+v", top.Budget.Steps)
+	}
+}
+
+
 
 
 

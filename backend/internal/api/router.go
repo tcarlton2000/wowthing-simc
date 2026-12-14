@@ -218,11 +218,39 @@ func (s *Server) handleFetchUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Trim CompletedAchieves to only Warband crest-discount achievement IDs used by active season rules
-	// instead of duplicating thousands of unrelated account achievements onto every character in JSON.
+	// instead of duplicating thousands of unrelated account achievements onto every character in JSON,
+	// and infer account-wide Warband discounts across all loaded characters if achievements were unavailable.
 	relevantAchieves := s.relevantWarbandAchieveIDs()
-	userResp.CompletedAchieves = filterAchievements(userResp.CompletedAchieves, relevantAchieves)
+	accountAchieves := filterAchievements(userResp.CompletedAchieves, relevantAchieves)
+	if len(userResp.Characters) > 0 {
+		for _, track := range s.rules.Tracks {
+			if len(track.WarbandAchieveIDs) == 0 {
+				continue
+			}
+			alreadyUnlocked := false
+			for _, achID := range track.WarbandAchieveIDs {
+				if accountAchieves[achID] > 0 {
+					alreadyUnlocked = true
+					break
+				}
+			}
+			if alreadyUnlocked {
+				continue
+			}
+			for _, ch := range userResp.Characters {
+				if upgrades.HasWarbandDiscount(ch, track, upgrades.ResolveSlotHighWater(ch)) {
+					if accountAchieves == nil {
+						accountAchieves = make(map[int]int64, len(s.rules.Tracks))
+					}
+					accountAchieves[track.WarbandAchieveIDs[0]] = 1
+					break
+				}
+			}
+		}
+	}
+	userResp.CompletedAchieves = accountAchieves
 	for i := range userResp.Characters {
-		userResp.Characters[i].CompletedAchieves = filterAchievements(userResp.Characters[i].CompletedAchieves, relevantAchieves)
+		userResp.Characters[i].CompletedAchieves = accountAchieves
 	}
 
 	writeJSON(w, http.StatusOK, userResp)

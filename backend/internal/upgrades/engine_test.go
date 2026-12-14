@@ -499,5 +499,281 @@ func TestRegression_UniqueEquippedDuplicateRingsDoNotUnlockDualSlotHighWater(t *
 	}
 }
 
+func TestCandidateUpgrades_AllCurrencyPrunesIndividuallyUnaffordableCrestRanks(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	heroHelm := makeHeroItem("eq-1", wowthing.SlotHead, wowthing.InvHead, 1, 305)
+
+	// 45 Champion crests -> converts to 15 Hero crests; + 25 direct Hero = 40 max Hero crests (2 ranks).
+	char := wowthing.CharacterProfile{
+		Gold: 10000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Quantity: 45}, // Champion -> +15 Hero
+			3445: {CurrencyID: 3445, Quantity: 25}, // Hero -> 40 total
+		},
+	}
+	if got := MaxAffordableCrestsForTrack(974, rules, char.Currencies); got != 40 {
+		t.Fatalf("expected MaxAffordableCrestsForTrack(Hero)=40, got %d", got)
+	}
+	cands := CandidateUpgrades(heroHelm, ModeAllCurrency, rules, map[int]int{}, char)
+	// Base (rank 1, 0 crests) + rank 2 (20 crests) + rank 3 (40 crests) = 3 variants; ranks 4..6 (60..100) pruned.
+	if len(cands) != 3 {
+		t.Fatalf("expected 3 affordable Hero variants (ranks 1..3), got %d: %+v", len(cands), cands)
+	}
+	if cands[len(cands)-1].TargetRank != 3 || cands[len(cands)-1].CrestCost != 40 {
+		t.Fatalf("expected max emitted rank 3 at 40 crests, got %+v", cands[len(cands)-1])
+	}
+
+	// Zero crests anywhere -> only base un-upgraded variant emitted.
+	charNoCrests := wowthing.CharacterProfile{Gold: 10000}
+	candsNone := CandidateUpgrades(heroHelm, ModeAllCurrency, rules, map[int]int{}, charNoCrests)
+	if len(candsNone) != 1 || candsNone[0].CrestCost != 0 {
+		t.Fatalf("expected only base 0-crest variant when char has 0 crests, got %+v", candsNone)
+	}
+}
+
+func TestAllCurrency_HighWaterBootstrappingViaLowerTrackFodder(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+
+	makeTrinket := func(inst, src string, slot, itemID, trackID int, trackName string, bonuses []int, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          trackName + "-" + inst,
+			ItemLevel:     ilvl,
+			InventoryType: wowthing.InvTrinket,
+			BonusIDs:      []int{bonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       trackID,
+				TrackName:     trackName,
+				CurrentRank:   rank,
+				MaxRank:       6,
+				BonusID:       bonuses[rank-1],
+				TrackBonusIDs: bonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	// 1. Dual-slot trinket bootstrap: Trinket1 is Hero 1/6 (305), Trinket2 is Hero 6/6 (321),
+	// bag has a random Champion 5/6 (305) trinket. With 0 Hero crests and 20 Champion crests,
+	// upgrading the bag Champion trinket to 6/6 (308) unlocks Hero 1/6 -> 2/6 (308) for 0 Hero crests!
+	heroT1 := makeTrinket("eq-13", "equipped", wowthing.SlotTrinket1, 265657, 974, "Hero", heroBonuses, 1, 305)
+	heroT2 := makeTrinket("eq-14", "equipped", wowthing.SlotTrinket2, 274496, 974, "Hero", heroBonuses, 6, 321)
+	champBag := makeTrinket("bag-t-champ", "bag", 1, 279999, 973, "Champion", champBonuses, 5, 305)
+
+	char := wowthing.CharacterProfile{
+		ClassID: 4,
+		Gold:    5000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Quantity: 20}, // Champion only, 0 Hero!
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotTrinket1: heroT1,
+			wowthing.SlotTrinket2: heroT2,
+		},
+		BagItems: []wowthing.GearItem{champBag},
+	}
+	hw := ResolveSlotHighWater(char)
+	if hw[wowthing.RedundancyTrinket] != 305 {
+		t.Fatalf("expected Trinket high-water 305 before bootstrap, got %d", hw[wowthing.RedundancyTrinket])
+	}
+
+	cands := CandidateUpgrades(heroT1, ModeAllCurrency, rules, hw, char)
+	var boot308 *UpgradedItem
+	for i := range cands {
+		if cands[i].TargetItemLvl == 308 && cands[i].HasBootstrap() {
+			boot308 = &cands[i]
+			break
+		}
+	}
+	if boot308 == nil {
+		t.Fatalf("expected bootstrapped Hero 308 trinket candidate using Champion bag fodder, got %+v", cands)
+	}
+	if boot308.CrestCost != 0 || len(boot308.BootstrapSteps) != 1 || boot308.BootstrapSteps[0].CrestCost != 20 || !boot308.BootstrapSteps[0].IsBootstrap {
+		t.Fatalf("unexpected bootstrapped candidate details: %+v", *boot308)
+	}
+
+	budget := CheckLoadoutBudget(map[int]UpgradedItem{
+		wowthing.SlotTrinket1: *boot308,
+		wowthing.SlotTrinket2: {BaseItem: heroT2, TargetRank: 6, TargetItemLvl: 321},
+	}, ModeAllCurrency, rules, char.Gold, char.Currencies)
+	if !budget.Affordable || budget.CrestsSpent[3444] != 20 || budget.CrestsSpent[3445] != 0 || budget.TotalGoldCost != 70 {
+		t.Fatalf("unexpected bootstrap budget: %+v", budget)
+	}
+	if len(budget.Steps) != 2 || !budget.Steps[0].IsBootstrap || budget.Steps[0].InstanceID != "bag-t-champ" || budget.Steps[1].InstanceID != "eq-13" {
+		t.Fatalf("expected bootstrap fodder step ordered before Hero upgrade step, got %+v", budget.Steps)
+	}
+
+	// 2. Unique-Equipped guard: if Champion bag trinket has the SAME ItemID as the 321 Trinket2,
+	// it cannot count as a second distinct >= 308 trinket, so no bootstrap is allowed!
+	dupBag := makeTrinket("bag-t-dup", "bag", 1, heroT2.ItemID, 973, "Champion", champBonuses, 5, 305)
+	charDup := char
+	charDup.BagItems = []wowthing.GearItem{dupBag}
+	candsDup := CandidateUpgrades(heroT1, ModeAllCurrency, rules, hw, charDup)
+	for _, c := range candsDup {
+		if c.HasBootstrap() {
+			t.Fatalf("duplicate Unique-Equipped trinket ItemID must not unlock dual-slot bootstrap: %+v", c)
+		}
+	}
+
+	// 3. Dual-slot with 0 items >= 308 requires 2 distinct fodder trinkets, and deduplicates cost
+	// when BOTH Hero trinkets in the loadout benefit from the same 2 fodder upgrades!
+	heroT2Low := makeTrinket("eq-14", "equipped", wowthing.SlotTrinket2, 274496, 974, "Hero", heroBonuses, 1, 305)
+	champBag2 := makeTrinket("bag-t-champ2", "bag", 2, 279998, 973, "Champion", champBonuses, 5, 305)
+	charDual := wowthing.CharacterProfile{
+		ClassID: 4,
+		Gold:    5000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Quantity: 40}, // 20 + 20 Champion for two fodder trinkets
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotTrinket1: heroT1,
+			wowthing.SlotTrinket2: heroT2Low,
+		},
+		BagItems: []wowthing.GearItem{champBag, champBag2},
+	}
+	hwDual := ResolveSlotHighWater(charDual)
+	c1 := CandidateUpgrades(heroT1, ModeAllCurrency, rules, hwDual, charDual)
+	c2 := CandidateUpgrades(heroT2Low, ModeAllCurrency, rules, hwDual, charDual)
+	var b1, b2 *UpgradedItem
+	for i := range c1 {
+		if c1[i].TargetItemLvl == 308 && c1[i].HasBootstrap() {
+			b1 = &c1[i]
+		}
+	}
+	for i := range c2 {
+		if c2[i].TargetItemLvl == 308 && c2[i].HasBootstrap() {
+			b2 = &c2[i]
+		}
+	}
+	if b1 == nil || b2 == nil || len(b1.BootstrapSteps) != 2 {
+		t.Fatalf("expected 2-fodder bootstrap for both Hero trinkets, got b1=%+v b2=%+v", b1, b2)
+	}
+	dualBudget := CheckLoadoutBudget(map[int]UpgradedItem{
+		wowthing.SlotTrinket1: *b1,
+		wowthing.SlotTrinket2: *b2,
+	}, ModeAllCurrency, rules, charDual.Gold, charDual.Currencies)
+	if !dualBudget.Affordable || dualBudget.CrestsSpent[3444] != 40 {
+		t.Fatalf("expected deduplicated 40 Champion crests for 2-fodder dual trinket bootstrap, got %+v", dualBudget)
+	}
+
+	// 4. Single-slot Champion 1/6 (292) bag helm alongside Hero 1/6 (305) equipped helm:
+	// Because Head high-water is already 305, 292->305 is 0 crests (gold-only) and 305->308 costs
+	// only 20 Champion crests (< 90 vendor cost), so it DOES bootstrap cleanly!
+	heroHelm := makeHeroItem("eq-1", wowthing.SlotHead, wowthing.InvHead, 1, 305)
+	champHelm1 := makeChampionItem("bag-h-1", 1, wowthing.InvHead, 1, 292)
+	charHeadBoot := wowthing.CharacterProfile{
+		ClassID: 1,
+		Gold:    5000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Quantity: 20},
+		},
+		EquippedItems: map[int]wowthing.GearItem{wowthing.SlotHead: heroHelm},
+		BagItems:      []wowthing.GearItem{champHelm1},
+	}
+	foundHeadBoot := false
+	for _, c := range CandidateUpgrades(heroHelm, ModeAllCurrency, rules, ResolveSlotHighWater(charHeadBoot), charHeadBoot) {
+		if c.TargetItemLvl == 308 && c.HasBootstrap() && len(c.BootstrapSteps) == 1 && c.BootstrapSteps[0].CrestCost == 20 {
+			foundHeadBoot = true
+		}
+	}
+	if !foundHeadBoot {
+		t.Fatalf("expected Champion 1/6 bag helm to bootstrap Hero 1/6 helm for 20 Champion crests (292->305 is gold-only)")
+	}
+
+	// 5. Vendor-cost guard: when dual-slot Trinket high-water is low (282) and bags only have two
+	// Champion 1/6 (292) trinkets, upgrading both 292->308 costs 200 Champion crests (>= 90 vendor cost),
+	// so bootstrapping must NOT be emitted when 45->15 vendor conversion is cheaper!
+	vetBonuses := []int{12825, 12826, 12827, 12828, 12829, 12830}
+	vetT2 := makeTrinket("eq-14", "equipped", wowthing.SlotTrinket2, 274496, 972, "Veteran", vetBonuses, 2, 282)
+	champLow1 := makeTrinket("bag-t-l1", "bag", 1, 279991, 973, "Champion", champBonuses, 1, 292)
+	champLow2 := makeTrinket("bag-t-l2", "bag", 2, 279992, 973, "Champion", champBonuses, 1, 292)
+	charExpensive := wowthing.CharacterProfile{
+		ClassID: 4,
+		Gold:    5000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Quantity: 220},
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotTrinket1: heroT1,
+			wowthing.SlotTrinket2: vetT2,
+		},
+		BagItems: []wowthing.GearItem{champLow1, champLow2},
+	}
+	for _, c := range CandidateUpgrades(heroT1, ModeAllCurrency, rules, ResolveSlotHighWater(charExpensive), charExpensive) {
+		if c.HasBootstrap() {
+			t.Fatalf("expected 200-crest dual Champion 1/6 fodder to be skipped because 45->15 vendor conversion (90) is cheaper: %+v", c)
+		}
+	}
+}
+
+func TestAccountWideWarbandDiscount_MidnightS2AchievementsAndRuleMigration(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+
+	// Verify all 5 Midnight S2 tracks have their live achievement IDs configured.
+	wantAchieves := map[int]int{
+		971: 62410, // Adventurer of the Mist
+		972: 62411, // Veteran of the Mist
+		973: 62412, // Champion of the Mist
+		974: 62414, // Hero of the Mist
+		978: 62416, // Myth of the Mist
+	}
+	for trackID, achID := range wantAchieves {
+		tr, ok := rules.TrackByID(trackID)
+		if !ok || len(tr.WarbandAchieveIDs) == 0 || tr.WarbandAchieveIDs[0] != achID {
+			t.Fatalf("expected track %d to have WarbandAchieveIDs[%d], got %+v", trackID, achID, tr)
+		}
+	}
+
+	// Freshly leveled alt with 279 gear gets 50% Champion & Hero discount via account achievements 62412 / 62414.
+	alt := wowthing.CharacterProfile{
+		ClassID: 4,
+		Gold:    5000,
+		CompletedAchieves: map[int]int64{
+			62412: 1796000000, // Champion of the Mist
+			62414: 1796000001, // Hero of the Mist
+		},
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Quantity: 20},
+			3445: {CurrencyID: 3445, Quantity: 20},
+		},
+	}
+	heroHelm := makeHeroItem("eq-1", wowthing.SlotHead, wowthing.InvHead, 1, 305)
+	cands := CandidateUpgrades(heroHelm, ModeAllCurrency, rules, map[int]int{}, alt)
+	// With 50% Warband discount (10 Hero/rank), 20 Hero crests reaches rank 3 (311) instead of rank 2 (308).
+	if len(cands) != 3 || cands[2].TargetRank != 3 || cands[2].CrestCost != 20 || !cands[2].WarbandDisc {
+		t.Fatalf("expected alt with Hero of the Mist (62414) to get 50%% Hero discount (10/rank), got %+v", cands)
+	}
+
+	// Verify weapon-slot fallback check: armor >= 295 with dual-wield weapon high-water 282 does NOT
+	// falsely trigger Veteran discount without achievement 62411.
+	vetTrack, _ := rules.TrackByID(972)
+	hwLowWeapon := map[int]int{
+		wowthing.RedundancyHead:          305,
+		wowthing.RedundancyNeck:          305,
+		wowthing.RedundancyShoulder:      305,
+		wowthing.RedundancyChest:         305,
+		wowthing.RedundancyWaist:         305,
+		wowthing.RedundancyLegs:          305,
+		wowthing.RedundancyFeet:          305,
+		wowthing.RedundancyWrist:         305,
+		wowthing.RedundancyHand:          305,
+		wowthing.RedundancyCloak:         305,
+		wowthing.RedundancyFinger:        305,
+		wowthing.RedundancyTrinket:       305,
+		wowthing.RedundancyOnehandWeapon: 282,
+	}
+	if HasWarbandDiscount(wowthing.CharacterProfile{ClassID: 4}, vetTrack, hwLowWeapon) {
+		t.Fatalf("expected weapon watermark 282 < 295 to block Veteran fallback discount without achievement 62411")
+	}
+}
+
+
+
+
 
 

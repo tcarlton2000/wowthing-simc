@@ -3,6 +3,8 @@ package simc
 import (
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/tcarlton2000/wowthing-simc/backend/internal/upgrades"
 	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
@@ -348,10 +350,10 @@ func BuildSingleSlotScreenCandidates(
 			if seenVariant[vk] {
 				continue
 			}
-			seenVariant[vk] = true
 
 			// Skip the exact currently equipped baseline variant (already measured as baseline actor).
 			if eq, ok := char.EquippedItems[targetSlot]; ok && eq.InstanceID == u.BaseItem.InstanceID && u.TargetItemLvl == eq.ItemLevel {
+				seenVariant[vk] = true
 				continue
 			}
 
@@ -361,11 +363,12 @@ func BuildSingleSlotScreenCandidates(
 			}
 			snap[targetSlot] = u
 
-			// Ensure individual variant is affordable by itself.
+			// Ensure individual variant is affordable by itself before marking VariantKey as screened.
 			b := upgrades.CheckLoadoutBudget(snap, opts.Mode, rules, char.Gold, char.Currencies)
 			if !b.Affordable {
 				continue
 			}
+			seenVariant[vk] = true
 
 			id := fmt.Sprintf("s_%d", len(screenCands)+1)
 			screenCands = append(screenCands, CandidateLoadout{
@@ -381,6 +384,7 @@ func BuildSingleSlotScreenCandidates(
 	// pairs are compared accurately on true DPS delta with zero double-counting.
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
 	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
+	_, _, _, isWeaponComboAffordable := buildCrestBudgetHelper(char, rules, opts.Mode)
 	baseWeaponMap := make(map[int]upgrades.UpgradedItem, 2)
 	if mh, ok := baseline[wowthing.SlotMainHand]; ok {
 		baseWeaponMap[wowthing.SlotMainHand] = mh
@@ -389,9 +393,10 @@ func BuildSingleSlotScreenCandidates(
 		baseWeaponMap[wowthing.SlotOffHand] = oh
 	}
 	baseWeaponKey := WeaponComboKey(baseWeaponMap)
-	for _, wCombo := range buildWeaponCombinations(
+	for _, wCombo := range buildWeaponCombinationsWithFilter(
 		cleanWeapons, char, nil, 24,
 		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
+		isWeaponComboAffordable,
 	) {
 		wk := WeaponComboKey(wCombo)
 		if wk == baseWeaponKey || seenVariant[wk] {
@@ -533,13 +538,14 @@ func GenerateLegalLoadoutsWithScores(
 	// Single armor/jewelry slots: start with a compact base cap of 3 (4 on Catalyst-eligible tier
 	// slots), and automatically include every additional item in the slot that can reach >= the
 	// item level of the last kept item so equal-ilvl contenders are never arbitrarily cut off.
+	preserveZeroGold := char.Gold < 2000
 	perSlotCap := 3
 	for _, mapping := range singleSlotToInvType {
 		var pool []upgrades.UpgradedItem
 		for _, invT := range mapping.invTypes {
 			pool = append(pool, variantsByInvType[invT]...)
 		}
-		pool = pruneDominatedVariants(pool, true)
+		pool = pruneDominatedVariantsWithGold(pool, true, preserveZeroGold)
 		preserveCatalyst := maxCatalyst > 0 && upgrades.IsTierSlot(mapping.slot)
 		slotCap := perSlotCap
 		if preserveCatalyst && slotCap < 4 {
@@ -560,18 +566,32 @@ func GenerateLegalLoadoutsWithScores(
 		groups = append(groups, choices)
 	}
 
+	// Precompute compact crest budget arrays once so pair/weapon builders and the beam loop
+	// can reject individually unaffordable multi-item pairs (e.g. MH 5/6 + OH 5/6 = 160 crests > 80)
+	// before top-N capping lets impossible pairs crowd out affordable upgrades.
+	numTracks, trackIdxByCurrency, directCrests, isComboAffordable := buildCrestBudgetHelper(char, rules, opts.Mode)
+	filterAffordableCombos := func(combos []map[int]upgrades.UpgradedItem) []map[int]upgrades.UpgradedItem {
+		out := make([]map[int]upgrades.UpgradedItem, 0, len(combos))
+		for _, c := range combos {
+			if isComboAffordable(c) {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+
 	// Rings (unordered pairs; align slots with currently equipped rings to avoid phantom swaps;
 	// collapse dominated duplicate copies of Unique-Equipped rings like multiple Preyhunter's Bands)
 	eqR1 := char.EquippedItems[wowthing.SlotRing1]
 	eqR2 := char.EquippedItems[wowthing.SlotRing2]
 	pinR1 := opts.PinnedBySlot[wowthing.SlotRing1]
 	pinR2 := opts.PinnedBySlot[wowthing.SlotRing2]
-	ringPool := pruneRingVariants(variantsByInvType[wowthing.InvFinger], eqR1, eqR2)
+	ringPool := pruneRingVariantsWithGold(variantsByInvType[wowthing.InvFinger], eqR1, eqR2, preserveZeroGold)
 	ringPool = applyPairPoolCap(ringPool, eqR1, eqR2, pinR1, pinR2, opts.Mode, 4, variantDPS)
-	if ringPairs := filterPinnedPairs(
+	if ringPairs := filterAffordableCombos(filterPinnedPairs(
 		buildUnorderedPairs(wowthing.SlotRing1, wowthing.SlotRing2, ringPool, eqR1, eqR2),
 		wowthing.SlotRing1, wowthing.SlotRing2, pinR1, pinR2,
-	); len(ringPairs) > 0 {
+	)); len(ringPairs) > 0 {
 		choices := make([]slotChoice, 0, len(ringPairs))
 		for _, p := range ringPairs {
 			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS)})
@@ -584,12 +604,12 @@ func GenerateLegalLoadoutsWithScores(
 	eqT2 := char.EquippedItems[wowthing.SlotTrinket2]
 	pinT1 := opts.PinnedBySlot[wowthing.SlotTrinket1]
 	pinT2 := opts.PinnedBySlot[wowthing.SlotTrinket2]
-	trinketPool := pruneDominatedVariants(variantsByInvType[wowthing.InvTrinket], true)
+	trinketPool := pruneDominatedVariantsWithGold(variantsByInvType[wowthing.InvTrinket], true, preserveZeroGold)
 	trinketPool = applyPairPoolCap(trinketPool, eqT1, eqT2, pinT1, pinT2, opts.Mode, 4, variantDPS)
-	if trinketPairs := filterPinnedPairs(
+	if trinketPairs := filterAffordableCombos(filterPinnedPairs(
 		buildUnorderedPairs(wowthing.SlotTrinket1, wowthing.SlotTrinket2, trinketPool, eqT1, eqT2),
 		wowthing.SlotTrinket1, wowthing.SlotTrinket2, pinT1, pinT2,
-	); len(trinketPairs) > 0 {
+	)); len(trinketPairs) > 0 {
 		choices := make([]slotChoice, 0, len(trinketPairs))
 		for _, p := range trinketPairs {
 			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS)})
@@ -600,10 +620,11 @@ func GenerateLegalLoadoutsWithScores(
 	// Weapons (2H vs MH+OH / dual-wield; filter by spec PrimaryStat and score complete weapon combos
 	// via WeaponComboKey so 1H+1H/MH+OH pairs NEVER double-count vs 2H weapons!)
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
-	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
-	if wChoices := buildWeaponCombinations(
+	cleanWeapons := pruneDominatedVariantsWithGold(weaponVariants, !weaponRules.DualWield, preserveZeroGold)
+	if wChoices := buildWeaponCombinationsWithFilter(
 		cleanWeapons, char, variantDPS, 12,
 		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
+		isComboAffordable,
 	); len(wChoices) > 0 {
 		choices := make([]slotChoice, 0, len(wChoices))
 		for _, p := range wChoices {
@@ -646,6 +667,17 @@ func GenerateLegalLoadoutsWithScores(
 		pruneReason = fmt.Sprintf("Large search space (%d combinations) smart-pruned via Stage 0 per-slot screening and top-%d beam search.", rawSpace, maxCombos)
 	}
 
+	// Order beam groups by descending marginal DPS potential (with Weapons/Trinkets/Tier prioritized
+	// on ties) so high-impact slots like Weapons and Trinkets get first pick of shared crest budgets
+	// before lower-value slots like Rings or Cloak can fill the beam.
+	sort.SliceStable(groups, func(i, j int) bool {
+		gi, gj := groupMaxDPSGain(groups[i]), groupMaxDPSGain(groups[j])
+		if gi != gj {
+			return gi > gj
+		}
+		return groupSlotPriority(groups[i]) > groupSlotPriority(groups[j])
+	})
+
 	// Best-first beam enumeration across slot groups (replaces blind DFS so later branches like
 	// alternate ring/trinket/weapon pairings and multi-piece Catalyst tier set completions are
 	// never truncated before being explored).
@@ -665,35 +697,23 @@ func GenerateLegalLoadoutsWithScores(
 		}
 	}
 
-	// Precompute compact crest budget arrays for zero-allocation early pruning inside the beam loop.
-	orderedTracks := append([]upgrades.TrackRule(nil), rules.Tracks...)
-	sort.Slice(orderedTracks, func(i, j int) bool {
-		return orderedTracks[i].TierOrder < orderedTracks[j].TierOrder
-	})
-	numTracks := len(orderedTracks)
-	if numTracks > maxBeamTracks {
-		numTracks = maxBeamTracks
-	}
-	trackIdxByCurrency := make(map[int]int, numTracks)
-	var directCrests [maxBeamTracks]int
-	for i := 0; i < numTracks; i++ {
-		curID := orderedTracks[i].CrestCurrencyID
-		trackIdxByCurrency[curID] = i
-		if cb, ok := char.Currencies[curID]; ok && cb.Quantity > 0 {
-			directCrests[i] = cb.Quantity
-		}
-	}
-
 	// Pre-pack each group's choices into compact flat structs once so the inner beam loop does zero map allocations.
 	beamGroups := make([][]beamChoice, len(groups))
 	for gi, group := range groups {
-		bg := make([]beamChoice, len(group))
-		for ci, choice := range group {
+		bg := make([]beamChoice, 0, len(group))
+		for _, choice := range group {
+			goldCost, crestDemand, hasCrestCost, valid := choiceGoldAndCrestDemand(choice.assignments, trackIdxByCurrency, opts.Mode)
+			if !valid {
+				continue
+			}
 			entries := make([]beamEntry, 0, len(choice.assignments))
 			bc := beamChoice{
-				scoreDPS:   choice.scoreDPS,
-				scoreIlvl:  choice.scoreIlvl,
-				isBaseline: true,
+				scoreDPS:     choice.scoreDPS,
+				scoreIlvl:    choice.scoreIlvl,
+				goldCost:     goldCost,
+				crestDemand:  crestDemand,
+				hasCrestCost: hasCrestCost,
+				isBaseline:   true,
 			}
 			for _, s := range equippedSlotOrder {
 				u, ok := choice.assignments[s]
@@ -702,7 +722,6 @@ func GenerateLegalLoadoutsWithScores(
 				}
 				itemCopy := u
 				entries = append(entries, beamEntry{slot: s, item: &itemCopy})
-				bc.goldCost += itemCopy.GoldCost
 				if itemCopy.Catalyzed {
 					bc.catalystCharges++
 				}
@@ -712,21 +731,15 @@ func GenerateLegalLoadoutsWithScores(
 				if itemCopy.BaseItem.IsEmbellished {
 					bc.embellishedDelta++
 				}
-				if itemCopy.CrestCost > 0 {
-					bc.hasCrestCost = true
-					if idx, ok := trackIdxByCurrency[itemCopy.CrestCurrency]; ok {
-						bc.crestDemand[idx] += itemCopy.CrestCost
-					}
-				}
 				if bc.isBaseline {
 					eq, hasEq := char.EquippedItems[s]
-					if !hasEq || eq.InstanceID != itemCopy.BaseItem.InstanceID || itemCopy.TargetItemLvl != eq.ItemLevel || itemCopy.Catalyzed {
+					if !hasEq || eq.InstanceID != itemCopy.BaseItem.InstanceID || itemCopy.TargetItemLvl != eq.ItemLevel || itemCopy.Catalyzed || itemCopy.HasBootstrap() {
 						bc.isBaseline = false
 					}
 				}
 			}
 			bc.entries = entries
-			bg[ci] = bc
+			bg = append(bg, bc)
 		}
 		beamGroups[gi] = bg
 	}
@@ -799,7 +812,7 @@ func GenerateLegalLoadoutsWithScores(
 		}
 		if len(nextBeam) > beamLimit {
 			pruned = true
-			nextBeam = trimPartialBeam(nextBeam, beamLimit, maxCatalyst > 0, remTier == 0)
+			nextBeam = trimPartialBeam(nextBeam, beamLimit, maxCatalyst > 0, remTier == 0, opts.Mode == upgrades.ModeAllCurrency)
 		}
 		beam = nextBeam
 		if len(beam) == 0 {
@@ -898,6 +911,140 @@ type partialLoadout struct {
 	isBaseline       bool
 }
 
+// choiceGoldAndCrestDemand sums gold and per-track crest demand across a slot choice's assignments
+// and deduplicated bootstrap fodder steps (skipping fodder steps already satisfied by an equipped item
+// in the same choice, and rejecting inconsistent states where an equipped item is simulated below its
+// bootstrap target ilvl).
+func choiceGoldAndCrestDemand(
+	assignments map[int]upgrades.UpgradedItem,
+	trackIdxByCurrency map[int]int,
+	mode upgrades.Mode,
+) (int64, [maxBeamTracks]int, bool, bool) {
+	var gold int64
+	var demand [maxBeamTracks]int
+	hasCrest := false
+
+	equippedIlvl := make(map[string]int, len(assignments))
+	for _, u := range assignments {
+		if u.BaseItem.InstanceID != "" {
+			equippedIlvl[u.BaseItem.InstanceID] = u.TargetItemLvl
+		}
+	}
+
+	bootByInst := make(map[string]upgrades.UpgradeStep)
+	for _, u := range assignments {
+		gold += u.GoldCost
+		if u.CrestCost > 0 {
+			if mode == upgrades.ModeExisting || mode == upgrades.ModeGoldOnly {
+				return 0, demand, false, false
+			}
+			hasCrest = true
+			if idx, ok := trackIdxByCurrency[u.CrestCurrency]; ok {
+				demand[idx] += u.CrestCost
+			}
+		}
+		for _, bs := range u.BootstrapSteps {
+			if mode == upgrades.ModeExisting || mode == upgrades.ModeGoldOnly {
+				return 0, demand, false, false
+			}
+			if eqIlvl, isEq := equippedIlvl[bs.InstanceID]; isEq {
+				if eqIlvl < bs.ToItemLevel {
+					return 0, demand, false, false
+				}
+				continue
+			}
+			if prev, exists := bootByInst[bs.InstanceID]; !exists || bs.ToItemLevel > prev.ToItemLevel {
+				bootByInst[bs.InstanceID] = bs
+			}
+		}
+	}
+
+	for _, bs := range bootByInst {
+		gold += bs.GoldCost
+		if bs.CrestCost > 0 {
+			hasCrest = true
+			if idx, ok := trackIdxByCurrency[bs.CrestCurrency]; ok {
+				demand[idx] += bs.CrestCost
+			}
+		}
+	}
+
+	return gold, demand, hasCrest, true
+}
+
+func buildCrestBudgetHelper(
+	char wowthing.CharacterProfile,
+	rules upgrades.SeasonRules,
+	mode upgrades.Mode,
+) (int, map[int]int, [maxBeamTracks]int, func(map[int]upgrades.UpgradedItem) bool) {
+	orderedTracks := append([]upgrades.TrackRule(nil), rules.Tracks...)
+	sort.Slice(orderedTracks, func(i, j int) bool {
+		return orderedTracks[i].TierOrder < orderedTracks[j].TierOrder
+	})
+	numTracks := len(orderedTracks)
+	if numTracks > maxBeamTracks {
+		numTracks = maxBeamTracks
+	}
+	trackIdxByCurrency := make(map[int]int, numTracks)
+	var directCrests [maxBeamTracks]int
+	for i := 0; i < numTracks; i++ {
+		curID := orderedTracks[i].CrestCurrencyID
+		trackIdxByCurrency[curID] = i
+		if cb, ok := char.Currencies[curID]; ok && cb.Quantity > 0 {
+			directCrests[i] = cb.Quantity
+		}
+	}
+	isAffordable := func(p map[int]upgrades.UpgradedItem) bool {
+		gold, demand, hasCrest, valid := choiceGoldAndCrestDemand(p, trackIdxByCurrency, mode)
+		if !valid || gold > char.Gold {
+			return false
+		}
+		if hasCrest && numTracks > 0 {
+			return canAffordPartialCrests(demand, directCrests, numTracks, rules.UpConversionCost, rules.UpConversionYield)
+		}
+		return true
+	}
+	return numTracks, trackIdxByCurrency, directCrests, isAffordable
+}
+
+func groupMaxDPSGain(group []slotChoice) float64 {
+	if len(group) <= 1 {
+		return 0
+	}
+	maxDPS := group[0].scoreDPS
+	minDPS := group[0].scoreDPS
+	for _, sc := range group[1:] {
+		if sc.scoreDPS > maxDPS {
+			maxDPS = sc.scoreDPS
+		}
+		if sc.scoreDPS < minDPS {
+			minDPS = sc.scoreDPS
+		}
+	}
+	return maxDPS - minDPS
+}
+
+func groupSlotPriority(group []slotChoice) int {
+	if len(group) == 0 {
+		return 0
+	}
+	for slot := range group[0].assignments {
+		switch slot {
+		case wowthing.SlotMainHand, wowthing.SlotOffHand:
+			return 5
+		case wowthing.SlotTrinket1, wowthing.SlotTrinket2:
+			return 4
+		case wowthing.SlotHead, wowthing.SlotShoulders, wowthing.SlotChest, wowthing.SlotHands, wowthing.SlotLegs:
+			return 3
+		case wowthing.SlotRing1, wowthing.SlotRing2:
+			return 2
+		default:
+			return 1
+		}
+	}
+	return 0
+}
+
 func canAffordPartialCrests(demand, direct [maxBeamTracks]int, numTracks, convCost, convYield int) bool {
 	carry := 0
 	for t := 0; t < numTracks; t++ {
@@ -989,31 +1136,138 @@ func groupIsTierSlot(group []slotChoice) bool {
 	return false
 }
 
-func trimPartialBeam(nextBeam []partialLoadout, beamLimit int, stratifyTier bool, tierSlotsDone bool) []partialLoadout {
+func partialHasZeroCrests(p partialLoadout) bool {
+	for _, c := range p.crestDemand {
+		if c > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func trimPartialBeam(nextBeam []partialLoadout, beamLimit int, stratifyTier bool, tierSlotsDone bool, stratifyCrests bool) []partialLoadout {
 	if len(nextBeam) <= beamLimit {
 		return nextBeam
 	}
 	var ordered []partialLoadout
-	if stratifyTier && tierSlotsDone {
+	if stratifyCrests {
+		ordered = orderBeamByCrestBuckets(nextBeam, stratifyTier)
+	} else if stratifyTier && tierSlotsDone {
 		ordered = orderFinalCandidates(nextBeam, beamLimit, true)
 	} else {
 		ordered = orderFinalBeam(nextBeam, stratifyTier)
 	}
 	trimmed := make([]partialLoadout, 0, beamLimit)
 	hasBase := false
+	hasZeroCrest := false
 	for _, p := range ordered {
 		if len(trimmed) < beamLimit {
 			trimmed = append(trimmed, p)
 			if p.isBaseline {
 				hasBase = true
 			}
-		} else if !hasBase && p.isBaseline {
-			trimmed[len(trimmed)-1] = p
-			hasBase = true
-			break
+			if partialHasZeroCrests(p) {
+				hasZeroCrest = true
+			}
+		} else {
+			if !hasBase && p.isBaseline {
+				trimmed[len(trimmed)-1] = p
+				hasBase = true
+				if partialHasZeroCrests(p) {
+					hasZeroCrest = true
+				}
+			} else if !hasZeroCrest && partialHasZeroCrests(p) {
+				replaceIdx := len(trimmed) - 1
+				if trimmed[replaceIdx].isBaseline && replaceIdx > 0 {
+					replaceIdx--
+				}
+				trimmed[replaceIdx] = p
+				hasZeroCrest = true
+			}
+			if hasBase && hasZeroCrest {
+				break
+			}
 		}
 	}
 	return trimmed
+}
+
+// orderBeamByCrestBuckets round-robins across distinct crestDemand budget signatures (and tier count
+// when Catalyst is active) so spending crests on an earlier slot can never crowd out loadouts that
+// saved those crests for higher-value later slots (e.g. Weapons or Trinkets).
+func orderBeamByCrestBuckets(beam []partialLoadout, stratifyTier bool) []partialLoadout {
+	type bucketKey struct {
+		tier   int
+		crests [maxBeamTracks]int
+	}
+	buckets := make(map[bucketKey][]partialLoadout)
+	for _, p := range beam {
+		tc := 0
+		if stratifyTier {
+			tc = p.tierCount
+			if tc > 4 {
+				tc = 4
+			}
+		}
+		k := bucketKey{tier: tc, crests: p.crestDemand}
+		buckets[k] = append(buckets[k], p)
+	}
+	keys := make([]bucketKey, 0, len(buckets))
+	for k, list := range buckets {
+		sortPartialLoadouts(list)
+		buckets[k] = list
+		keys = append(keys, k)
+	}
+	tierRank := func(tc int) int {
+		switch tc {
+		case 4:
+			return 0
+		case 2:
+			return 1
+		case 3:
+			return 2
+		case 1:
+			return 3
+		default:
+			return 4
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if stratifyTier && keys[i].tier != keys[j].tier {
+			return tierRank(keys[i].tier) < tierRank(keys[j].tier)
+		}
+		bi, bj := buckets[keys[i]][0], buckets[keys[j]][0]
+		if bi.scoreDPS != bj.scoreDPS {
+			return bi.scoreDPS > bj.scoreDPS
+		}
+		if bi.scoreIlvl != bj.scoreIlvl {
+			return bi.scoreIlvl > bj.scoreIlvl
+		}
+		for t := 0; t < maxBeamTracks; t++ {
+			if keys[i].crests[t] != keys[j].crests[t] {
+				return keys[i].crests[t] < keys[j].crests[t]
+			}
+		}
+		return false
+	})
+
+	idx := make([]int, len(keys))
+	out := make([]partialLoadout, 0, len(beam))
+	for len(out) < len(beam) {
+		progressed := false
+		for ki, k := range keys {
+			b := buckets[k]
+			if idx[ki] < len(b) {
+				out = append(out, b[idx[ki]])
+				idx[ki]++
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return out
 }
 
 // orderFinalCandidates prioritizes 4pc and 2pc loadouts when Catalyst is active while reserving
@@ -1160,21 +1414,29 @@ func applyPinAndCap(
 		}
 	}
 	// In gold-only mode, each (item, catalyzed) pair is strictly better at its highest free-crest rank.
+	// If a 0-gold equipped baseline was explicitly preserved (low-gold account), retain it alongside.
 	if mode == upgrades.ModeGoldOnly {
 		type instCatKey struct {
 			inst string
 			cat  bool
 		}
 		bestByInst := make(map[instCatKey]upgrades.UpgradedItem)
+		zeroGoldEq := make(map[instCatKey]upgrades.UpgradedItem)
 		for _, u := range pool {
 			k := instCatKey{u.BaseItem.InstanceID, u.Catalyzed}
+			if u.TotalGoldCost() == 0 && u.TotalCrestCost() == 0 && !u.Catalyzed && u.BaseItem.InstanceID == equipped.InstanceID {
+				zeroGoldEq[k] = u
+			}
 			if prev, ok := bestByInst[k]; !ok || u.TargetItemLvl > prev.TargetItemLvl {
 				bestByInst[k] = u
 			}
 		}
 		pool = pool[:0]
-		for _, u := range bestByInst {
+		for k, u := range bestByInst {
 			pool = append(pool, u)
+			if z, ok := zeroGoldEq[k]; ok && z.TargetItemLvl != u.TargetItemLvl {
+				pool = append(pool, z)
+			}
 		}
 	}
 
@@ -1186,12 +1448,15 @@ func applyPinAndCap(
 		if pool[i].TargetItemLvl != pool[j].TargetItemLvl {
 			return pool[i].TargetItemLvl > pool[j].TargetItemLvl
 		}
-		if pool[i].CrestCost != pool[j].CrestCost {
-			return pool[i].CrestCost < pool[j].CrestCost
+		if pool[i].TotalCrestCost() != pool[j].TotalCrestCost() {
+			return pool[i].TotalCrestCost() < pool[j].TotalCrestCost()
 		}
-		// Prefer un-catalyzed on exact ties, then deterministic variant key ordering.
+		// Prefer un-catalyzed on exact ties, then direct over bootstrap, then deterministic variant key ordering.
 		if pool[i].Catalyzed != pool[j].Catalyzed {
 			return !pool[i].Catalyzed
+		}
+		if pool[i].HasBootstrap() != pool[j].HasBootstrap() {
+			return !pool[i].HasBootstrap()
 		}
 		return VariantKey(pool[i]) < VariantKey(pool[j])
 	})
@@ -1234,23 +1499,24 @@ func applyPinAndCap(
 	}
 
 	// Compute ilvl cutoff from the last item in the top-maxPerSlot ranked set (BEFORE appending an
-	// under-leveled equipped baseline), then include every additional distinct item/Catalyst state
+	// under-leveled equipped baseline), then include every additional distinct item/Catalyst/bootstrap state
 	// that can reach >= cutoffIlvl so equal-ilvl contenders are never arbitrarily cut off.
 	if len(out) > 0 {
 		cutoffIlvl := out[len(out)-1].TargetItemLvl
-		type instCatKey struct {
+		type instCatBootKey struct {
 			inst string
 			cat  bool
+			boot bool
 		}
-		seenInstCat := make(map[instCatKey]bool, len(out))
+		seenInstCat := make(map[instCatBootKey]bool, len(out))
 		for _, u := range out {
-			seenInstCat[instCatKey{u.BaseItem.InstanceID, u.Catalyzed}] = true
+			seenInstCat[instCatBootKey{u.BaseItem.InstanceID, u.Catalyzed, u.HasBootstrap()}] = true
 		}
 		for i, u := range pool {
 			if used[i] || u.TargetItemLvl < cutoffIlvl {
 				continue
 			}
-			k := instCatKey{u.BaseItem.InstanceID, u.Catalyzed}
+			k := instCatBootKey{u.BaseItem.InstanceID, u.Catalyzed, u.HasBootstrap()}
 			if seenInstCat[k] {
 				continue
 			}
@@ -1260,22 +1526,72 @@ func applyPinAndCap(
 		}
 	}
 
-	// Always preserve equipped uncatalyzed baseline without evicting any top-ranked item.
+	// Always preserve the 0-crest uncatalyzed equipped baseline (plus exact 0-gold baseline if present,
+	// the best 0-crest uncatalyzed option, and the best lower-track bootstrapped option in the slot)
+	// so all-currency mode never forces higher-tier crest spend when a free or bootstrapped path exists.
 	if equipped.InstanceID != "" {
-		hasEq := false
+		hasFreeEq := false
+		hasZeroGoldEq := false
 		for _, u := range out {
-			if u.BaseItem.InstanceID == equipped.InstanceID && !u.Catalyzed {
-				hasEq = true
-				break
+			if u.BaseItem.InstanceID == equipped.InstanceID && !u.Catalyzed && u.TotalCrestCost() == 0 {
+				hasFreeEq = true
+				if u.TotalGoldCost() == 0 {
+					hasZeroGoldEq = true
+				}
 			}
 		}
-		if !hasEq {
+		if !hasFreeEq {
 			for i, u := range pool {
-				if u.BaseItem.InstanceID == equipped.InstanceID && !u.Catalyzed {
+				if !used[i] && u.BaseItem.InstanceID == equipped.InstanceID && !u.Catalyzed && u.TotalCrestCost() == 0 {
+					used[i] = true
+					out = append(out, u)
+					hasFreeEq = true
+					if u.TotalGoldCost() == 0 {
+						hasZeroGoldEq = true
+					}
+					break
+				}
+			}
+		}
+		if !hasZeroGoldEq {
+			for i, u := range pool {
+				if !used[i] && u.BaseItem.InstanceID == equipped.InstanceID && !u.Catalyzed && u.TotalCrestCost() == 0 && u.TotalGoldCost() == 0 {
 					used[i] = true
 					out = append(out, u)
 					break
 				}
+			}
+		}
+	}
+	// Also ensure the top-scoring 0-crest uncatalyzed option in the slot is kept (e.g., a free bag upgrade
+	// or pinned bag item whose top ranks all spend crests).
+	hasBestFree := false
+	for i, u := range pool {
+		if !u.Catalyzed && u.TotalCrestCost() == 0 {
+			if used[i] {
+				hasBestFree = true
+			} else if !hasBestFree {
+				used[i] = true
+				out = append(out, u)
+				hasBestFree = true
+			}
+			break
+		}
+	}
+	// Preserve the best bootstrapped variant (e.g. Hero 2/6 via Champion fodder) if not already kept.
+	hasBoot := false
+	for _, u := range out {
+		if !u.Catalyzed && u.HasBootstrap() {
+			hasBoot = true
+			break
+		}
+	}
+	if !hasBoot {
+		for i, u := range pool {
+			if !used[i] && !u.Catalyzed && u.HasBootstrap() {
+				used[i] = true
+				out = append(out, u)
+				break
 			}
 		}
 	}
@@ -1292,14 +1608,21 @@ func applyPairPoolCap(
 ) []upgrades.UpgradedItem {
 	if mode == upgrades.ModeGoldOnly {
 		bestByInst := make(map[string]upgrades.UpgradedItem)
+		zeroGoldEq := make(map[string]upgrades.UpgradedItem)
 		for _, u := range pool {
+			if u.TotalGoldCost() == 0 && u.TotalCrestCost() == 0 && (u.BaseItem.InstanceID == eq1.InstanceID || u.BaseItem.InstanceID == eq2.InstanceID) {
+				zeroGoldEq[u.BaseItem.InstanceID] = u
+			}
 			if prev, ok := bestByInst[u.BaseItem.InstanceID]; !ok || u.TargetItemLvl > prev.TargetItemLvl {
 				bestByInst[u.BaseItem.InstanceID] = u
 			}
 		}
 		pool = pool[:0]
-		for _, u := range bestByInst {
+		for id, u := range bestByInst {
 			pool = append(pool, u)
+			if z, ok := zeroGoldEq[id]; ok && z.TargetItemLvl != u.TargetItemLvl {
+				pool = append(pool, z)
+			}
 		}
 	}
 
@@ -1311,8 +1634,11 @@ func applyPairPoolCap(
 		if pool[i].TargetItemLvl != pool[j].TargetItemLvl {
 			return pool[i].TargetItemLvl > pool[j].TargetItemLvl
 		}
-		if pool[i].CrestCost != pool[j].CrestCost {
-			return pool[i].CrestCost < pool[j].CrestCost
+		if pool[i].TotalCrestCost() != pool[j].TotalCrestCost() {
+			return pool[i].TotalCrestCost() < pool[j].TotalCrestCost()
+		}
+		if pool[i].HasBootstrap() != pool[j].HasBootstrap() {
+			return !pool[i].HasBootstrap()
 		}
 		return VariantKey(pool[i]) < VariantKey(pool[j])
 	})
@@ -1321,33 +1647,105 @@ func applyPairPoolCap(
 	}
 	out := append([]upgrades.UpgradedItem(nil), pool[:maxPool]...)
 	cutoffIlvl := out[len(out)-1].TargetItemLvl
+	usedIdx := make(map[int]bool, len(out)+8)
 	seenInst := make(map[string]bool, len(out)+4)
-	for _, u := range out {
+	seenFreeInst := make(map[string]bool, len(out)+4)
+	seenZeroGoldInst := make(map[string]bool, len(out)+4)
+	seenBootInst := make(map[string]bool, len(out)+4)
+	for i, u := range out {
+		usedIdx[i] = true
 		seenInst[u.BaseItem.InstanceID] = true
-	}
-	// Include any additional distinct rings/trinkets that can reach >= the last kept item's ilvl.
-	for _, u := range pool[maxPool:] {
-		if u.TargetItemLvl >= cutoffIlvl && !seenInst[u.BaseItem.InstanceID] {
-			seenInst[u.BaseItem.InstanceID] = true
-			out = append(out, u)
+		if u.HasBootstrap() {
+			seenBootInst[u.BaseItem.InstanceID] = true
 		}
-	}
-	ensureInst := func(id string) {
-		if id == "" || seenInst[id] {
-			return
-		}
-		for _, u := range pool {
-			if u.BaseItem.InstanceID == id {
-				seenInst[id] = true
-				out = append(out, u)
-				return
+		if u.TotalCrestCost() == 0 {
+			seenFreeInst[u.BaseItem.InstanceID] = true
+			if u.TotalGoldCost() == 0 {
+				seenZeroGoldInst[u.BaseItem.InstanceID] = true
 			}
 		}
 	}
-	ensureInst(pin1)
-	ensureInst(pin2)
-	ensureInst(eq1.InstanceID)
-	ensureInst(eq2.InstanceID)
+	// Include any additional distinct rings/trinkets that can reach >= the last kept item's ilvl.
+	for i := maxPool; i < len(pool); i++ {
+		u := pool[i]
+		if u.TargetItemLvl >= cutoffIlvl && !seenInst[u.BaseItem.InstanceID] {
+			usedIdx[i] = true
+			seenInst[u.BaseItem.InstanceID] = true
+			if u.HasBootstrap() {
+				seenBootInst[u.BaseItem.InstanceID] = true
+			}
+			if u.TotalCrestCost() == 0 {
+				seenFreeInst[u.BaseItem.InstanceID] = true
+				if u.TotalGoldCost() == 0 {
+					seenZeroGoldInst[u.BaseItem.InstanceID] = true
+				}
+			}
+			out = append(out, u)
+		}
+	}
+	ensureFreeInst := func(id string) {
+		if id == "" {
+			return
+		}
+		if !seenFreeInst[id] {
+			for i, u := range pool {
+				if !usedIdx[i] && u.BaseItem.InstanceID == id && u.TotalCrestCost() == 0 {
+					usedIdx[i] = true
+					seenInst[id] = true
+					seenFreeInst[id] = true
+					if u.TotalGoldCost() == 0 {
+						seenZeroGoldInst[id] = true
+					}
+					out = append(out, u)
+					break
+				}
+			}
+		}
+		if !seenZeroGoldInst[id] {
+			for i, u := range pool {
+				if !usedIdx[i] && u.BaseItem.InstanceID == id && u.TotalCrestCost() == 0 && u.TotalGoldCost() == 0 {
+					usedIdx[i] = true
+					seenZeroGoldInst[id] = true
+					out = append(out, u)
+					break
+				}
+			}
+		}
+		if !seenBootInst[id] {
+			for i, u := range pool {
+				if !usedIdx[i] && u.BaseItem.InstanceID == id && u.HasBootstrap() {
+					usedIdx[i] = true
+					seenBootInst[id] = true
+					out = append(out, u)
+					break
+				}
+			}
+		}
+		if !seenInst[id] {
+			for i, u := range pool {
+				if !usedIdx[i] && u.BaseItem.InstanceID == id {
+					usedIdx[i] = true
+					seenInst[id] = true
+					out = append(out, u)
+					break
+				}
+			}
+		}
+	}
+	ensureFreeInst(pin1)
+	ensureFreeInst(pin2)
+	ensureFreeInst(eq1.InstanceID)
+	ensureFreeInst(eq2.InstanceID)
+	// Also preserve the highest-scoring bootstrapped variant in the pair pool if none is kept yet.
+	if len(seenBootInst) == 0 {
+		for i, u := range pool {
+			if !usedIdx[i] && u.HasBootstrap() {
+				usedIdx[i] = true
+				out = append(out, u)
+				break
+			}
+		}
+	}
 	return out
 }
 
@@ -1449,6 +1847,17 @@ func buildWeaponCombinations(
 	maxCombos int,
 	pinMH, pinOH string,
 ) []map[int]upgrades.UpgradedItem {
+	return buildWeaponCombinationsWithFilter(pool, char, variantDPS, maxCombos, pinMH, pinOH, nil)
+}
+
+func buildWeaponCombinationsWithFilter(
+	pool []upgrades.UpgradedItem,
+	char wowthing.CharacterProfile,
+	variantDPS map[string]float64,
+	maxCombos int,
+	pinMH, pinOH string,
+	isAffordable func(map[int]upgrades.UpgradedItem) bool,
+) []map[int]upgrades.UpgradedItem {
 	if len(pool) == 0 {
 		return nil
 	}
@@ -1469,6 +1878,15 @@ func buildWeaponCombinations(
 		// Fallback if the character owns zero on-spec weapons (e.g., logged out in off-spec gear with main weapons in bank).
 		combos = enumerateWeaponPairs(pool, char.ActiveSpecID)
 	}
+	if isAffordable != nil && len(combos) > 0 {
+		affordable := make([]map[int]upgrades.UpgradedItem, 0, len(combos))
+		for _, c := range combos {
+			if isAffordable(c) {
+				affordable = append(affordable, c)
+			}
+		}
+		combos = affordable
+	}
 	if (pinMH != "" || pinOH != "") && len(combos) > 0 {
 		var pinned []map[int]upgrades.UpgradedItem
 		for _, c := range combos {
@@ -1483,7 +1901,7 @@ func buildWeaponCombinations(
 		}
 	}
 
-	// Cap weapon combinations if huge, preserving currently equipped weapons.
+	// Cap weapon combinations if huge, preserving currently equipped 0-crest weapons (and best 0-crest fallback).
 	if len(combos) > maxCombos {
 		sort.SliceStable(combos, func(i, j int) bool {
 			di, dj := weaponComboDPS(combos[i], variantDPS), weaponComboDPS(combos[j], variantDPS)
@@ -1494,22 +1912,59 @@ func buildWeaponCombinations(
 		})
 		eqMH := char.EquippedItems[wowthing.SlotMainHand].InstanceID
 		eqOH := char.EquippedItems[wowthing.SlotOffHand].InstanceID
+		isZeroCrestCombo := func(m map[int]upgrades.UpgradedItem) bool {
+			for _, u := range m {
+				if u.TotalCrestCost() > 0 {
+					return false
+				}
+			}
+			return true
+		}
+		isZeroGoldCombo := func(m map[int]upgrades.UpgradedItem) bool {
+			for _, u := range m {
+				if u.TotalCrestCost() > 0 || u.TotalGoldCost() > 0 {
+					return false
+				}
+			}
+			return true
+		}
 		isEqWeapon := func(m map[int]upgrades.UpgradedItem) bool {
 			return m[wowthing.SlotMainHand].BaseItem.InstanceID == eqMH &&
-				m[wowthing.SlotOffHand].BaseItem.InstanceID == eqOH
+				m[wowthing.SlotOffHand].BaseItem.InstanceID == eqOH &&
+				isZeroCrestCombo(m)
 		}
-		out := make([]map[int]upgrades.UpgradedItem, 0, maxCombos)
+		out := make([]map[int]upgrades.UpgradedItem, 0, maxCombos+2)
 		hasEq := false
+		hasEqZeroGold := false
+		hasZeroCrest := false
 		for _, c := range combos {
 			if len(out) < maxCombos {
 				out = append(out, c)
+				if isZeroCrestCombo(c) {
+					hasZeroCrest = true
+				}
 				if isEqWeapon(c) {
 					hasEq = true
+					if isZeroGoldCombo(c) {
+						hasEqZeroGold = true
+					}
 				}
-			} else if !hasEq && isEqWeapon(c) {
-				out[len(out)-1] = c
-				hasEq = true
-				break
+			} else {
+				if !hasEq && isEqWeapon(c) {
+					out = append(out, c)
+					hasEq = true
+					hasZeroCrest = true
+					if isZeroGoldCombo(c) {
+						hasEqZeroGold = true
+					}
+				} else if !hasEqZeroGold && isEqWeapon(c) && isZeroGoldCombo(c) {
+					out = append(out, c)
+					hasEqZeroGold = true
+					hasZeroCrest = true
+				} else if !hasZeroCrest && isZeroCrestCombo(c) {
+					out = append(out, c)
+					hasZeroCrest = true
+				}
 			}
 		}
 		combos = out
@@ -1720,20 +2175,30 @@ func calcGroupProduct(groups [][]slotChoice) int {
 //    higher/equal ilvl at lower/equal crest cost, drops the strictly inferior copy (e.g. bag 266->282 copy
 //    when you already have an equipped 292 copy of the same trinket).
 func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bool) []upgrades.UpgradedItem {
+	return pruneDominatedVariantsWithGold(pool, deduplicateByItemID, false)
+}
+
+func pruneDominatedVariantsWithGold(pool []upgrades.UpgradedItem, deduplicateByItemID bool, preserveZeroGold bool) []upgrades.UpgradedItem {
 	if len(pool) <= 1 {
 		return pool
 	}
 
 	// Step 1: Collapse multiple 0-crest variants per (InstanceID, Catalyzed) to the highest 0-crest ilvl.
+	// When character gold is low (preserveZeroGold), also keep the 0-gold equipped baseline separately
+	// so gold-only upgrades across many slots cannot collectively exceed available gold.
 	type instCatKey struct {
 		inst string
 		cat  bool
 	}
 	bestFreeByInst := make(map[instCatKey]upgrades.UpgradedItem)
+	zeroGoldBaselineByInst := make(map[instCatKey]upgrades.UpgradedItem)
 	crestVariants := make([]upgrades.UpgradedItem, 0, len(pool))
 	for _, u := range pool {
-		if u.CrestCost == 0 {
+		if u.TotalCrestCost() == 0 {
 			k := instCatKey{u.BaseItem.InstanceID, u.Catalyzed}
+			if preserveZeroGold && u.TotalGoldCost() == 0 && u.BaseItem.Source == "equipped" && !u.Catalyzed {
+				zeroGoldBaselineByInst[k] = u
+			}
 			if prev, ok := bestFreeByInst[k]; !ok || u.TargetItemLvl > prev.TargetItemLvl {
 				bestFreeByInst[k] = u
 			}
@@ -1742,13 +2207,23 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 		}
 	}
 
-	stage1 := make([]upgrades.UpgradedItem, 0, len(bestFreeByInst)+len(crestVariants))
-	for _, u := range bestFreeByInst {
+	stage1 := make([]upgrades.UpgradedItem, 0, len(bestFreeByInst)+len(zeroGoldBaselineByInst)+len(crestVariants))
+	for k, u := range bestFreeByInst {
 		stage1 = append(stage1, u)
+		if z, ok := zeroGoldBaselineByInst[k]; ok && z.TargetItemLvl != u.TargetItemLvl {
+			stage1 = append(stage1, z)
+		}
 	}
 	stage1 = append(stage1, crestVariants...)
 	sort.Slice(stage1, func(i, j int) bool {
-		return VariantKey(stage1[i]) < VariantKey(stage1[j])
+		ki, kj := VariantKey(stage1[i]), VariantKey(stage1[j])
+		if ki != kj {
+			return ki < kj
+		}
+		if stage1[i].HasBootstrap() != stage1[j].HasBootstrap() {
+			return !stage1[i].HasBootstrap()
+		}
+		return stage1[i].TotalCrestCost() < stage1[j].TotalCrestCost()
 	})
 
 	if !deduplicateByItemID {
@@ -1766,25 +2241,34 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 			if cand.BaseItem.ItemID != other.BaseItem.ItemID || cand.Catalyzed != other.Catalyzed {
 				continue
 			}
+			// Never prune across different crest-payment paths (direct vs lower-track bootstrap)
+			// since they consume different crest currencies.
+			if cand.HasBootstrap() != other.HasBootstrap() {
+				continue
+			}
 			// Never prune across different enchants, gems, or crafted secondary stats.
 			if !sameIntSlice(cand.BaseItem.EnchantmentIDs, other.BaseItem.EnchantmentIDs) ||
 				!sameIntSlice(cand.BaseItem.GemIDs, other.BaseItem.GemIDs) ||
 				!sameIntSlice(cand.BaseItem.CraftedStats, other.BaseItem.CraftedStats) {
 				continue
 			}
+			// Never drop the 0-gold equipped baseline for a gold-costing copy when gold is tight.
+			if preserveZeroGold && cand.TotalGoldCost() == 0 && other.TotalGoldCost() > 0 {
+				continue
+			}
 			// If other is strictly higher ilvl with <= crest cost, cand is dominated.
-			if other.TargetItemLvl > cand.TargetItemLvl && other.CrestCost <= cand.CrestCost {
+			if other.TargetItemLvl > cand.TargetItemLvl && other.TotalCrestCost() <= cand.TotalCrestCost() {
 				dominated = true
 				break
 			}
 			// If equal ilvl and equal crest cost, prefer equipped over bag (or lower gold cost / lower index).
-			if other.TargetItemLvl == cand.TargetItemLvl && other.CrestCost == cand.CrestCost {
+			if other.TargetItemLvl == cand.TargetItemLvl && other.TotalCrestCost() == cand.TotalCrestCost() {
 				if other.BaseItem.Source == "equipped" && cand.BaseItem.Source != "equipped" {
 					dominated = true
 					break
 				}
 				if other.BaseItem.Source == cand.BaseItem.Source {
-					if other.GoldCost < cand.GoldCost || (other.GoldCost == cand.GoldCost && j < i) {
+					if other.TotalGoldCost() < cand.TotalGoldCost() || (other.TotalGoldCost() == cand.TotalGoldCost() && j < i) {
 						dominated = true
 						break
 					}
@@ -1801,6 +2285,10 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 // pruneRingVariants collapses dominated 0-crest ranks AND removes dominated duplicate ItemID copies
 // of Unique-Equipped rings while keeping crafted/dual-equipped ring pairs intact.
 func pruneRingVariants(pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem) []upgrades.UpgradedItem {
+	return pruneRingVariantsWithGold(pool, eq1, eq2, false)
+}
+
+func pruneRingVariantsWithGold(pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem, preserveZeroGold bool) []upgrades.UpgradedItem {
 	if len(pool) <= 1 {
 		return pool
 	}
@@ -1813,8 +2301,8 @@ func pruneRingVariants(pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem)
 		}
 	}
 	out := make([]upgrades.UpgradedItem, 0, len(pool))
-	out = append(out, pruneDominatedVariants(uniquePool, true)...)
-	out = append(out, pruneDominatedVariants(multiPool, false)...)
+	out = append(out, pruneDominatedVariantsWithGold(uniquePool, true, preserveZeroGold)...)
+	out = append(out, pruneDominatedVariantsWithGold(multiPool, false, preserveZeroGold)...)
 	return out
 }
 
@@ -1834,7 +2322,26 @@ func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, 
 	if len(items) <= limit {
 		return items
 	}
+	isZeroCrestChoice := func(sc slotChoice) bool {
+		for _, u := range sc.assignments {
+			if u.TotalCrestCost() > 0 || u.Catalyzed {
+				return false
+			}
+		}
+		return true
+	}
+	isZeroGoldChoice := func(sc slotChoice) bool {
+		for _, u := range sc.assignments {
+			if u.TotalCrestCost() > 0 || u.TotalGoldCost() > 0 || u.Catalyzed {
+				return false
+			}
+		}
+		return true
+	}
 	isBaseline := func(sc slotChoice) bool {
+		if !isZeroCrestChoice(sc) {
+			return false
+		}
 		// Handle unordered Ring1/Ring2 and Trinket1/Trinket2 pairs so swapped order still matches baseline!
 		if r1, ok1 := sc.assignments[wowthing.SlotRing1]; ok1 {
 			if r2, ok2 := sc.assignments[wowthing.SlotRing2]; ok2 && len(sc.assignments) == 2 {
@@ -1868,20 +2375,31 @@ func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, 
 		}
 		return false
 	}
-	out := make([]slotChoice, 0, limit+2)
-	used := make(map[int]bool, limit+2)
+	out := make([]slotChoice, 0, limit+3)
+	used := make(map[int]bool, limit+3)
 	hasBaseline := false
+	hasZeroGoldBaseline := false
+	hasZeroCrest := false
 	hasCat := false
-	for i := 0; i < len(items) && len(out) < limit; i++ {
-		sc := items[i]
-		out = append(out, sc)
-		used[i] = true
+	markKept := func(sc slotChoice) {
+		if isZeroCrestChoice(sc) {
+			hasZeroCrest = true
+		}
 		if isBaseline(sc) {
 			hasBaseline = true
+			if isZeroGoldChoice(sc) {
+				hasZeroGoldBaseline = true
+			}
 		}
 		if isCatalyzed(sc) {
 			hasCat = true
 		}
+	}
+	for i := 0; i < len(items) && len(out) < limit; i++ {
+		sc := items[i]
+		out = append(out, sc)
+		used[i] = true
+		markKept(sc)
 	}
 	// Include any remaining choices that reach >= the item level of the last kept choice
 	// (computed before appending an under-leveled baseline so low-ilvl equipped gear doesn't widen the cutoff).
@@ -1891,12 +2409,7 @@ func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, 
 			if !used[i] && sc.scoreIlvl >= cutoffIlvl {
 				out = append(out, sc)
 				used[i] = true
-				if isBaseline(sc) {
-					hasBaseline = true
-				}
-				if isCatalyzed(sc) {
-					hasCat = true
-				}
+				markKept(sc)
 			}
 		}
 	}
@@ -1905,9 +2418,78 @@ func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, 
 			if !used[i] && isBaseline(sc) {
 				out = append(out, sc)
 				used[i] = true
+				markKept(sc)
 				break
 			}
 		}
+	}
+	if !hasZeroGoldBaseline {
+		for i, sc := range items {
+			if !used[i] && isBaseline(sc) && isZeroGoldChoice(sc) {
+				out = append(out, sc)
+				used[i] = true
+				markKept(sc)
+				break
+			}
+		}
+	}
+	if !hasZeroCrest {
+		for i, sc := range items {
+			if !used[i] && isZeroCrestChoice(sc) {
+				out = append(out, sc)
+				used[i] = true
+				markKept(sc)
+				break
+			}
+		}
+	}
+	// Preserve the highest-scoring choice for each distinct crest-track subset (e.g. Hero-only ring
+	// upgrade when Champion crests go to weapons, or Veteran-only off-hand upgrade when Champion crests
+	// go to a ring) so multi-item pair groups never drop single-track upgrade options during top-N capping.
+	trackMaskOf := func(sc slotChoice) string {
+		var ids []int
+		seen := make(map[int]bool, len(sc.assignments)+2)
+		for _, u := range sc.assignments {
+			if u.CrestCost > 0 && u.CrestCurrency > 0 && !seen[u.CrestCurrency] {
+				seen[u.CrestCurrency] = true
+				ids = append(ids, u.CrestCurrency)
+			}
+			for _, bs := range u.BootstrapSteps {
+				if bs.CrestCost > 0 && bs.CrestCurrency > 0 && !seen[bs.CrestCurrency] {
+					seen[bs.CrestCurrency] = true
+					ids = append(ids, bs.CrestCurrency)
+				}
+			}
+		}
+		if len(ids) == 0 {
+			return ""
+		}
+		sort.Ints(ids)
+		var b strings.Builder
+		for idx, id := range ids {
+			if idx > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.Itoa(id))
+		}
+		return b.String()
+	}
+	seenTrackMasks := make(map[string]bool, len(out)+4)
+	for _, sc := range out {
+		seenTrackMasks[trackMaskOf(sc)] = true
+	}
+	for i, sc := range items {
+		if used[i] {
+			continue
+		}
+		mask := trackMaskOf(sc)
+		if mask == "" || seenTrackMasks[mask] {
+			continue
+		}
+		seenTrackMasks[mask] = true
+		used[i] = true
+		out = append(out, sc)
+		markKept(sc)
 	}
 	if preserveCatalyst && !hasCat {
 		for i, sc := range items {

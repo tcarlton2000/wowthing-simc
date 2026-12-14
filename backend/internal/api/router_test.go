@@ -591,3 +591,36 @@ exit 0
 	}
 }
 
+func TestLoadOrSeedRules_BackfillsWarbandAchieveIDs(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(filepath.Join(t.TempDir(), "rules-migrate.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	// Seed legacy Midnight S2 JSON with empty warbandAchieveIds (simulating pre-update SQLite DB).
+	legacy := upgrades.DefaultMidnightSeason2Rules()
+	for i := range legacy.Tracks {
+		legacy.Tracks[i].WarbandAchieveIDs = nil
+	}
+	rawLegacy, _ := json.Marshal(legacy)
+	if err := store.PutUpgradeRulesJSON(ctx, upgrades.DefaultSeasonKey, string(rawLegacy)); err != nil {
+		t.Fatalf("PutUpgradeRulesJSON: %v", err)
+	}
+
+	loaded, err := upgrades.LoadOrSeedRules(ctx, store)
+	if err != nil {
+		t.Fatalf("LoadOrSeedRules: %v", err)
+	}
+	champ, ok := loaded.TrackByID(973)
+	if !ok || len(champ.WarbandAchieveIDs) != 1 || champ.WarbandAchieveIDs[0] != 62412 {
+		t.Fatalf("expected Champion track to auto-backfill WarbandAchieveIDs=[62412], got %+v", champ)
+	}
+	hero, ok := loaded.TrackByID(974)
+	if !ok || len(hero.WarbandAchieveIDs) != 1 || hero.WarbandAchieveIDs[0] != 62414 {
+		t.Fatalf("expected Hero track to auto-backfill WarbandAchieveIDs=[62414], got %+v", hero)
+	}
+}
+
+

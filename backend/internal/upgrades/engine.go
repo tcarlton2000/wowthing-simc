@@ -17,7 +17,8 @@ const (
 )
 
 // UpgradedItem represents a concrete item instance at a specific target upgrade rank,
-// optionally converted into a Midnight Season 2 class tier piece via the Matrix Catalyst.
+// optionally converted into a Midnight Season 2 class tier piece via the Matrix Catalyst,
+// and optionally unlocked via lower-track fodder upgrades (BootstrapSteps) that raise the slot's high-water mark.
 type UpgradedItem struct {
 	BaseItem          wowthing.GearItem `json:"baseItem"`
 	TargetRank        int               `json:"targetRank"`
@@ -31,6 +32,31 @@ type UpgradedItem struct {
 	Catalyzed         bool              `json:"catalyzed,omitempty"`
 	CatalyzedItemID   int               `json:"catalyzedItemId,omitempty"`
 	CatalyzedItemName string            `json:"catalyzedItemName,omitempty"`
+	BootstrapSteps    []UpgradeStep     `json:"bootstrapSteps,omitempty"`
+}
+
+// HasBootstrap reports whether this upgraded item relies on lower-track fodder upgrade(s)
+// to raise the slot's high-water mark.
+func (u UpgradedItem) HasBootstrap() bool {
+	return len(u.BootstrapSteps) > 0
+}
+
+// TotalCrestCost returns total crests across this item's direct upgrade and any bootstrap fodder steps.
+func (u UpgradedItem) TotalCrestCost() int {
+	total := u.CrestCost
+	for _, bs := range u.BootstrapSteps {
+		total += bs.CrestCost
+	}
+	return total
+}
+
+// TotalGoldCost returns total gold across this item's direct upgrade and any bootstrap fodder steps.
+func (u UpgradedItem) TotalGoldCost() int64 {
+	total := u.GoldCost
+	for _, bs := range u.BootstrapSteps {
+		total += bs.GoldCost
+	}
+	return total
 }
 
 // EffectiveItemID returns the tier item ID when catalyzed, or the original BaseItem.ItemID otherwise.
@@ -74,6 +100,7 @@ type UpgradeStep struct {
 	CrestName     string `json:"crestName,omitempty"`
 	CrestCost     int    `json:"crestCost"`
 	GoldCost      int64  `json:"goldCost"`
+	IsBootstrap   bool   `json:"isBootstrap,omitempty"`
 }
 
 // BudgetSummary summarizes total currency, gold, & Catalyst spend and conversions for a loadout.
@@ -261,8 +288,8 @@ func HasWarbandDiscount(char wowthing.CharacterProfile, track TrackRule, slotHig
 			return true
 		}
 	}
-	// 2. Fallback: if every core armor/jewelry slot on this character has reached track.WarbandDiscountIlvl,
-	//    the character has unlocked the seasonal crest discount achievement.
+	// 2. Fallback: if every core armor/jewelry slot (and weapon slot when present) on this character
+	//    has reached track.WarbandDiscountIlvl, the character has unlocked the seasonal crest discount.
 	if track.WarbandDiscountIlvl > 0 && len(slotHighWater) > 0 {
 		coreSlots := []int{
 			wowthing.RedundancyHead, wowthing.RedundancyNeck, wowthing.RedundancyShoulder,
@@ -278,7 +305,19 @@ func HasWarbandDiscount(char wowthing.CharacterProfile, track TrackRule, slotHig
 			}
 		}
 		if allMet {
-			return true
+			bestWeapon := slotHighWater[wowthing.RedundancyTwohand]
+			if mh := slotHighWater[wowthing.RedundancyMainhandWeapon]; mh > bestWeapon {
+				bestWeapon = mh
+			}
+			if oh1 := slotHighWater[wowthing.RedundancyOnehandWeapon]; oh1 > bestWeapon {
+				bestWeapon = oh1
+			}
+			hasAnyWeapon := slotHighWater[wowthing.RedundancyTwohand] > 0 ||
+				slotHighWater[wowthing.RedundancyMainhandWeapon] > 0 ||
+				slotHighWater[wowthing.RedundancyOnehandWeapon] > 0
+			if !hasAnyWeapon || bestWeapon >= track.WarbandDiscountIlvl {
+				return true
+			}
 		}
 	}
 	return false
@@ -335,6 +374,10 @@ func CandidateUpgradesWithCatalyst(
 				if len(track.ItemLevels) > 0 && maxRank > len(track.ItemLevels) {
 					maxRank = len(track.ItemLevels)
 				}
+				maxTrackCrests := 0
+				if mode == ModeAllCurrency {
+					maxTrackCrests = MaxAffordableCrestsForTrack(track.TrackID, rules, char.Currencies)
+				}
 
 				cumCrests := 0
 				var cumGold int64
@@ -359,8 +402,11 @@ func CandidateUpgradesWithCatalyst(
 					cumCrests += stepCrest
 					cumGold += stepGold
 
-					// Quick individual gold cap check.
+					// Quick individual gold and single-track crest cap checks (with max upward conversion).
 					if char.Gold < cumGold {
+						break
+					}
+					if mode == ModeAllCurrency && cumCrests > maxTrackCrests {
 						break
 					}
 
@@ -376,6 +422,59 @@ func CandidateUpgradesWithCatalyst(
 						GoldCost:       cumGold,
 						WarbandDisc:    warbandDisc && cumCrests > 0,
 					})
+				}
+
+				// In ModeAllCurrency, also check whether upgrading lower-track fodder item(s) in the
+				// same redundancy slot can raise the slot's high-water mark to an overlapping item level
+				// (e.g. Champion 6/6 -> 308 unlocking Hero 1/6 -> 2/6 for 0 Hero crests), when cheaper
+				// than vendor 45->15 crest up-conversion.
+				if mode == ModeAllCurrency && hasSlot {
+					if bootIlvl, bootSteps := findSlotBootstrapPlan(char, item, rSlot, track, rules, slotHighWater, warbandDisc); bootIlvl > slotHW && len(bootSteps) > 0 {
+						var bootGold int64
+						for _, bs := range bootSteps {
+							bootGold += bs.GoldCost
+						}
+						bootCrests := 0
+						var bootCumGold int64
+						for rank := item.Upgrade.CurrentRank + 1; rank <= maxRank; rank++ {
+							targetIlvl := rankItemLevel(track, item.ItemLevel, item.Upgrade.CurrentRank, rank)
+							stepCrest := 0
+							if targetIlvl > bootIlvl {
+								stepCrest = track.CrestsPerRank
+								if warbandDisc && rules.WarbandDiscountPct > 0 {
+									stepCrest = int(math.Floor(float64(stepCrest) * float64(100-rules.WarbandDiscountPct) / 100.0))
+								}
+							}
+							bootCrests += stepCrest
+							bootCumGold += track.GoldPerRank
+
+							if char.Gold < bootCumGold+bootGold {
+								break
+							}
+							if bootCrests > maxTrackCrests {
+								break
+							}
+							// Only emit bootstrapped variant for ranks that actually cross above slotHW
+							// (so they genuinely save higher-tier crests vs direct upgrade).
+							if targetIlvl <= slotHW {
+								continue
+							}
+							copiedBoot := append([]UpgradeStep(nil), bootSteps...)
+							newBonusIDs := replaceUpgradeBonusID(item.BonusIDs, item.Upgrade, rank)
+							results = append(results, UpgradedItem{
+								BaseItem:       item,
+								TargetRank:     rank,
+								TargetItemLvl:  targetIlvl,
+								TargetBonusIDs: newBonusIDs,
+								CrestCurrency:  track.CrestCurrencyID,
+								CrestName:      track.CrestName,
+								CrestCost:      bootCrests,
+								GoldCost:       bootCumGold,
+								WarbandDisc:    warbandDisc && bootCrests > 0,
+								BootstrapSteps: copiedBoot,
+							})
+						}
+					}
 				}
 			}
 		}
@@ -398,6 +497,347 @@ func CandidateUpgradesWithCatalyst(
 	}
 
 	return results
+}
+
+// isUniqueSlotItem mirrors retail WoW's Unique-Equipped rules for dual-slot high-water counting.
+func isUniqueSlotItem(rSlot int, it wowthing.GearItem, eqR1, eqR2 wowthing.GearItem) bool {
+	if it.ItemID <= 0 {
+		return false
+	}
+	switch rSlot {
+	case wowthing.RedundancyFinger:
+		if it.Unique == 1 {
+			return true
+		}
+		if it.CraftedQuality > 0 || len(it.CraftedStats) > 0 {
+			return false
+		}
+		if eqR1.ItemID == it.ItemID && eqR2.ItemID == it.ItemID && eqR1.InstanceID != "" && eqR1.InstanceID != eqR2.InstanceID {
+			return false
+		}
+		return true
+	case wowthing.RedundancyTrinket:
+		return true
+	case wowthing.RedundancyOnehandWeapon:
+		return it.Unique == 1
+	default:
+		return false
+	}
+}
+
+func bootstrapSlotLabel(rSlot int) string {
+	switch rSlot {
+	case wowthing.RedundancyHead:
+		return "head"
+	case wowthing.RedundancyNeck:
+		return "neck"
+	case wowthing.RedundancyShoulder:
+		return "shoulder"
+	case wowthing.RedundancyChest:
+		return "chest"
+	case wowthing.RedundancyWaist:
+		return "waist"
+	case wowthing.RedundancyLegs:
+		return "legs"
+	case wowthing.RedundancyFeet:
+		return "feet"
+	case wowthing.RedundancyWrist:
+		return "wrist"
+	case wowthing.RedundancyHand:
+		return "hands"
+	case wowthing.RedundancyFinger:
+		return "finger"
+	case wowthing.RedundancyTrinket:
+		return "trinket"
+	case wowthing.RedundancyCloak:
+		return "back"
+	case wowthing.RedundancyTwohand:
+		return "main_hand"
+	case wowthing.RedundancyMainhandWeapon, wowthing.RedundancyOnehandWeapon, wowthing.RedundancyOnehandSecond:
+		return "weapon"
+	case wowthing.RedundancyOffhand:
+		return "off_hand"
+	default:
+		return "slot"
+	}
+}
+
+// findSlotBootstrapPlan checks whether upgrading 1 (single-slot) or 1-2 (dual-slot) lower-track
+// fodder items in the same redundancy slot can raise the slot's high-water mark into the overlapping
+// item-level range of targetTrack using strictly fewer lower-tier crests than 45->15 vendor up-conversion.
+func findSlotBootstrapPlan(
+	char wowthing.CharacterProfile,
+	item wowthing.GearItem,
+	rSlot int,
+	targetTrack TrackRule,
+	rules SeasonRules,
+	slotHighWater map[int]int,
+	targetWarbandDisc bool,
+) (int, []UpgradeStep) {
+	slotHW := slotHighWater[rSlot]
+
+	// Find the immediate lower track (TierOrder == targetTrack.TierOrder - 1) that overlaps targetTrack.
+	var lowerTrack *TrackRule
+	for i := range rules.Tracks {
+		t := &rules.Tracks[i]
+		if t.TierOrder == targetTrack.TierOrder-1 && len(t.ItemLevels) > 0 {
+			lowerTrack = t
+			break
+		}
+	}
+	if lowerTrack == nil {
+		return 0, nil
+	}
+	capIlvl := lowerTrack.ItemLevels[len(lowerTrack.ItemLevels)-1]
+	if capIlvl <= slotHW || capIlvl <= item.ItemLevel {
+		return 0, nil
+	}
+
+	// Calculate how many higher-track crests raising slotHW -> capIlvl saves for this item.
+	savedHigherCrests := 0
+	maxRank := item.Upgrade.MaxRank
+	if len(targetTrack.ItemLevels) > 0 && maxRank > len(targetTrack.ItemLevels) {
+		maxRank = len(targetTrack.ItemLevels)
+	}
+	for rank := item.Upgrade.CurrentRank + 1; rank <= maxRank; rank++ {
+		ilvl := rankItemLevel(targetTrack, item.ItemLevel, item.Upgrade.CurrentRank, rank)
+		if ilvl > slotHW && ilvl <= capIlvl {
+			step := targetTrack.CrestsPerRank
+			if targetWarbandDisc && rules.WarbandDiscountPct > 0 {
+				step = int(math.Floor(float64(step) * float64(100-rules.WarbandDiscountPct) / 100.0))
+			}
+			savedHigherCrests += step
+		}
+	}
+	if savedHigherCrests <= 0 {
+		return 0, nil
+	}
+
+	// Vendor up-conversion cost (in lowerTrack crests) to mint savedHigherCrests of targetTrack.
+	vendorLowerCost := 0
+	if rules.UpConversionCost > 0 && rules.UpConversionYield > 0 {
+		trades := (savedHigherCrests + rules.UpConversionYield - 1) / rules.UpConversionYield
+		vendorLowerCost = trades * rules.UpConversionCost
+	}
+
+	isDual := rSlot == wowthing.RedundancyFinger ||
+		rSlot == wowthing.RedundancyTrinket ||
+		(rSlot == wowthing.RedundancyOnehandWeapon && classCanDualWield1H(char.ClassID))
+	requiredCount := 1
+	if isDual {
+		requiredCount = 2
+	}
+
+	eqR1 := char.EquippedItems[wowthing.SlotRing1]
+	eqR2 := char.EquippedItems[wowthing.SlotRing2]
+
+	// Gather all owned items in this redundancy slot.
+	owned := make([]wowthing.GearItem, 0, len(char.EquippedItems)+len(char.BagItems))
+	for _, it := range char.EquippedItems {
+		if rs, ok := wowthing.RedundancySlotForInventoryType(it.InventoryType); ok && rs == rSlot {
+			owned = append(owned, it)
+		}
+	}
+	for _, it := range char.BagItems {
+		if rs, ok := wowthing.RedundancySlotForInventoryType(it.InventoryType); ok && rs == rSlot {
+			owned = append(owned, it)
+		}
+	}
+
+	// Count distinct items already at >= capIlvl (respecting Unique-Equipped ItemID rules).
+	alreadyCount := 0
+	alreadyUniqueIDs := make(map[int]bool)
+	for _, it := range owned {
+		if it.ItemLevel < capIlvl || it.ItemLevel > MaxValidSeasonItemLevel {
+			continue
+		}
+		if isUniqueSlotItem(rSlot, it, eqR1, eqR2) {
+			if alreadyUniqueIDs[it.ItemID] {
+				continue
+			}
+			alreadyUniqueIDs[it.ItemID] = true
+		}
+		alreadyCount++
+	}
+	missing := requiredCount - alreadyCount
+	if missing <= 0 {
+		return 0, nil
+	}
+
+	lowerWarbandDisc := HasWarbandDiscount(char, *lowerTrack, slotHighWater)
+	maxLowerCrests := MaxAffordableCrestsForTrack(lowerTrack.TrackID, rules, char.Currencies)
+	if maxLowerCrests <= 0 {
+		return 0, nil
+	}
+
+	// Find eligible lower-track fodder items and compute each item's exact upgrade cost to capIlvl.
+	checkArmorSubclass := item.ClassID == 4 &&
+		rSlot != wowthing.RedundancyNeck &&
+		rSlot != wowthing.RedundancyCloak &&
+		rSlot != wowthing.RedundancyFinger &&
+		rSlot != wowthing.RedundancyTrinket
+
+	type fodderCand struct {
+		step     UpgradeStep
+		isUnique bool
+	}
+	cands := make([]fodderCand, 0)
+	for _, it := range owned {
+		if it.InstanceID == "" || it.InstanceID == item.InstanceID {
+			continue
+		}
+		if checkArmorSubclass && (it.ClassID != item.ClassID || it.SubclassID != item.SubclassID) {
+			continue
+		}
+		if item.ClassID == 2 && it.ClassID != 2 {
+			continue
+		}
+		if it.Upgrade == nil || !it.Upgrade.CurrentSeason || it.Upgrade.TrackID != lowerTrack.TrackID {
+			continue
+		}
+		if it.ItemLevel <= 0 || it.ItemLevel >= capIlvl || it.ItemLevel < lowerTrack.ItemLevels[0]-5 {
+			continue
+		}
+		if it.Upgrade.CurrentRank <= 0 || it.Upgrade.CurrentRank >= it.Upgrade.MaxRank {
+			continue
+		}
+		uniq := isUniqueSlotItem(rSlot, it, eqR1, eqR2)
+		if uniq && alreadyUniqueIDs[it.ItemID] {
+			continue
+		}
+
+		// Compute lowest rank on lowerTrack that reaches >= capIlvl.
+		lowerMaxRank := it.Upgrade.MaxRank
+		if lowerMaxRank > len(lowerTrack.ItemLevels) {
+			lowerMaxRank = len(lowerTrack.ItemLevels)
+		}
+		cumCrests := 0
+		var cumGold int64
+		targetRank := 0
+		targetIlvl := it.ItemLevel
+		for rk := it.Upgrade.CurrentRank + 1; rk <= lowerMaxRank; rk++ {
+			ilvl := rankItemLevel(*lowerTrack, it.ItemLevel, it.Upgrade.CurrentRank, rk)
+			stepCrest := 0
+			if ilvl > slotHW {
+				stepCrest = lowerTrack.CrestsPerRank
+				if lowerWarbandDisc && rules.WarbandDiscountPct > 0 {
+					stepCrest = int(math.Floor(float64(stepCrest) * float64(100-rules.WarbandDiscountPct) / 100.0))
+				}
+			}
+			cumCrests += stepCrest
+			cumGold += lowerTrack.GoldPerRank
+			if ilvl >= capIlvl {
+				targetRank = rk
+				targetIlvl = ilvl
+				break
+			}
+		}
+		if targetRank == 0 || targetIlvl < capIlvl {
+			continue
+		}
+
+		cands = append(cands, fodderCand{
+			isUnique: uniq,
+			step: UpgradeStep{
+				InstanceID:    it.InstanceID,
+				ItemID:        it.ItemID,
+				ItemName:      it.Name,
+				SlotName:      bootstrapSlotLabel(rSlot),
+				TrackName:     lowerTrack.Name,
+				FromRank:      it.Upgrade.CurrentRank,
+				ToRank:        targetRank,
+				FromItemLevel: it.ItemLevel,
+				ToItemLevel:   targetIlvl,
+				CrestCurrency: lowerTrack.CrestCurrencyID,
+				CrestName:     lowerTrack.CrestName,
+				CrestCost:     cumCrests,
+				GoldCost:      cumGold,
+				IsBootstrap:   true,
+			},
+		})
+	}
+	if len(cands) < missing {
+		return 0, nil
+	}
+
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].step.CrestCost != cands[j].step.CrestCost {
+			return cands[i].step.CrestCost < cands[j].step.CrestCost
+		}
+		if cands[i].step.GoldCost != cands[j].step.GoldCost {
+			return cands[i].step.GoldCost < cands[j].step.GoldCost
+		}
+		if cands[i].step.FromItemLevel != cands[j].step.FromItemLevel {
+			return cands[i].step.FromItemLevel > cands[j].step.FromItemLevel
+		}
+		return cands[i].step.InstanceID < cands[j].step.InstanceID
+	})
+
+	chosen := make([]UpgradeStep, 0, missing)
+	usedInst := make(map[string]bool, missing)
+	usedUniqueIDs := make(map[int]bool, missing)
+	totalCrests := 0
+	var totalGold int64
+	for _, c := range cands {
+		if usedInst[c.step.InstanceID] {
+			continue
+		}
+		if c.isUnique && usedUniqueIDs[c.step.ItemID] {
+			continue
+		}
+		usedInst[c.step.InstanceID] = true
+		if c.isUnique {
+			usedUniqueIDs[c.step.ItemID] = true
+		}
+		chosen = append(chosen, c.step)
+		totalCrests += c.step.CrestCost
+		totalGold += c.step.GoldCost
+		if len(chosen) == missing {
+			break
+		}
+	}
+	if len(chosen) < missing {
+		return 0, nil
+	}
+	if totalCrests > maxLowerCrests || totalGold > char.Gold {
+		return 0, nil
+	}
+	// Only bootstrap if strictly cheaper in lower-tier crests than 45->15 vendor up-conversion.
+	if vendorLowerCost > 0 && totalCrests >= vendorLowerCost {
+		return 0, nil
+	}
+	return capIlvl, chosen
+}
+
+// MaxAffordableCrestsForTrack computes the exact upper bound on crests available for a single
+// upgrade track assuming all lower-tier crests are converted upward along the track ladder.
+func MaxAffordableCrestsForTrack(trackID int, rules SeasonRules, currencies map[int]wowthing.CurrencyBalance) int {
+	orderedTracks := append([]TrackRule(nil), rules.Tracks...)
+	sort.Slice(orderedTracks, func(i, j int) bool {
+		return orderedTracks[i].TierOrder < orderedTracks[j].TierOrder
+	})
+	carry := 0
+	for _, t := range orderedTracks {
+		direct := 0
+		if cb, ok := currencies[t.CrestCurrencyID]; ok && cb.Quantity > 0 {
+			direct = cb.Quantity
+		}
+		avail := direct + carry
+		if t.TrackID == trackID {
+			return avail
+		}
+		if rules.UpConversionCost > 0 && rules.UpConversionYield > 0 {
+			carry = (avail / rules.UpConversionCost) * rules.UpConversionYield
+		} else {
+			carry = 0
+		}
+	}
+	if track, ok := rules.TrackByID(trackID); ok {
+		if cb, ok := currencies[track.CrestCurrencyID]; ok && cb.Quantity > 0 {
+			return cb.Quantity
+		}
+	}
+	return 0
 }
 
 // CheckLoadoutBudget verifies whether a full loadout of UpgradedItems fits simultaneously within
@@ -436,6 +876,51 @@ func CheckLoadoutBudgetWithCatalyst(
 		slots = append(slots, s)
 	}
 	sort.Ints(slots)
+
+	// Collect bootstrap fodder steps across the loadout, deduplicated by InstanceID.
+	// If a bootstrap item is itself equipped in the loadout:
+	// - at >= bs.ToItemLevel: its own equipped upgrade already unlocks the high-water mark (no duplicate charge)
+	// - at < bs.ToItemLevel: inconsistent state (cannot upgrade an equipped item higher than simulated), reject.
+	equippedTargetIlvl := make(map[string]int, len(loadout))
+	for _, u := range loadout {
+		if u.BaseItem.InstanceID != "" {
+			equippedTargetIlvl[u.BaseItem.InstanceID] = u.TargetItemLvl
+		}
+	}
+	bootByInst := make(map[string]UpgradeStep)
+	bootOrder := make([]string, 0)
+	for _, slot := range slots {
+		u := loadout[slot]
+		for _, bs := range u.BootstrapSteps {
+			if mode == ModeExisting || mode == ModeGoldOnly {
+				summary.Affordable = false
+				return summary
+			}
+			if eqIlvl, isEquipped := equippedTargetIlvl[bs.InstanceID]; isEquipped {
+				if eqIlvl < bs.ToItemLevel {
+					summary.Affordable = false
+					return summary
+				}
+				continue
+			}
+			if prev, exists := bootByInst[bs.InstanceID]; !exists {
+				bootByInst[bs.InstanceID] = bs
+				bootOrder = append(bootOrder, bs.InstanceID)
+			} else if bs.ToItemLevel > prev.ToItemLevel {
+				bootByInst[bs.InstanceID] = bs
+			}
+		}
+	}
+
+	// Prepend bag bootstrap fodder steps first so the Upgrade Shopping List shows execution order.
+	for _, instID := range bootOrder {
+		bs := bootByInst[instID]
+		totalGold += bs.GoldCost
+		if bs.CrestCost > 0 {
+			requiredByCurrency[bs.CrestCurrency] += bs.CrestCost
+		}
+		summary.Steps = append(summary.Steps, bs)
+	}
 
 	for _, slot := range slots {
 		u := loadout[slot]

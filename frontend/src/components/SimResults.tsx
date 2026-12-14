@@ -479,8 +479,16 @@ export function SimResults({
                       <tr key={`${st.instanceId}-${idx}`}>
                         <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
                           {st.slotName}
+                          {st.isBootstrap && <div className="small-muted">(bag fodder)</div>}
                         </th>
-                        <td>{st.itemName}</td>
+                        <td>
+                          {st.itemName}
+                          {st.isBootstrap && (
+                            <div className="small-muted">
+                              Upgrade first to unlock {st.toItemLevel} slot discount (not equipped)
+                            </div>
+                          )}
+                        </td>
                         <td>
                           {st.trackName} {st.fromRank} → {st.toRank}
                         </td>
