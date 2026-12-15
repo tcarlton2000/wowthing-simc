@@ -772,6 +772,106 @@ func TestAccountWideWarbandDiscount_MidnightS2AchievementsAndRuleMigration(t *te
 	}
 }
 
+func TestTryTwoHandBootstrapPair_ProtWarriorHero2HSavesHalfHeroCrests(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+
+	makeGear := func(inst, src string, slot, inv, classID, subID, itemID, trackID int, trackName string, bonuses []int, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          trackName + "-" + inst,
+			ItemLevel:     ilvl,
+			InventoryType: inv,
+			ClassID:       classID,
+			SubclassID:    subID,
+			BonusIDs:      []int{bonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       trackID,
+				TrackName:     trackName,
+				CurrentRank:   rank,
+				MaxRank:       6,
+				BonusID:       bonuses[rank-1],
+				TrackBonusIDs: bonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	hero1H := makeGear("eq-16", "equipped", wowthing.SlotMainHand, wowthing.InvOneHand, 2, 7, 260101, 974, "Hero", heroBonuses, 1, 305)
+	heroShield := makeGear("eq-17", "equipped", wowthing.SlotOffHand, wowthing.InvOffHand, 4, 6, 260102, 974, "Hero", heroBonuses, 1, 305)
+	hero2HBag := makeGear("bag-2h", "bag", 1, wowthing.InvTwoHand, 2, 8, 260103, 974, "Hero", heroBonuses, 1, 305)
+
+	// Prot Warrior with ONLY 100 Hero crests: direct 1H (100) + Shield (100) = 200 (unaffordable!),
+	// but upgrading bag Hero 2H 305->321 first costs 100 Hero crests and makes BOTH 1H and Shield 0 Hero crests!
+	protWar := wowthing.CharacterProfile{
+		ClassID: 1, // Warrior
+		Gold:    5000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3445: {CurrencyID: 3445, Quantity: 100},
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotMainHand: hero1H,
+			wowthing.SlotOffHand:  heroShield,
+		},
+		BagItems: []wowthing.GearItem{hero2HBag},
+	}
+	hw := ResolveSlotHighWater(protWar)
+	mhCands := CandidateUpgrades(hero1H, ModeAllCurrency, rules, hw, protWar)
+	ohCands := CandidateUpgrades(heroShield, ModeAllCurrency, rules, hw, protWar)
+	mh321 := mhCands[len(mhCands)-1]
+	oh321 := ohCands[len(ohCands)-1]
+
+	bootMH, bootOH, ok := TryTwoHandBootstrapPair(protWar, mh321, oh321, ModeAllCurrency, rules, hw)
+	if !ok {
+		t.Fatalf("expected Prot Warrior Hero 2H bootstrap to succeed for 1H+Shield 321")
+	}
+	if bootMH.CrestCost != 0 || bootOH.CrestCost != 0 || len(bootMH.BootstrapSteps) != 1 || bootMH.BootstrapSteps[0].CrestCost != 100 {
+		t.Fatalf("expected 100 Hero crests on bag 2H + 0 on 1H/Shield, got bootMH=%+v bootOH=%+v", bootMH, bootOH)
+	}
+	budget := CheckLoadoutBudget(map[int]UpgradedItem{
+		wowthing.SlotMainHand: bootMH,
+		wowthing.SlotOffHand:  bootOH,
+	}, ModeAllCurrency, rules, protWar.Gold, protWar.Currencies)
+	if !budget.Affordable || budget.CrestsSpent[3445] != 100 || budget.TotalGoldCost != 600 {
+		t.Fatalf("expected 100 Hero crests + 600g total via 2H trick, got %+v", budget)
+	}
+	if len(budget.Steps) != 3 || !budget.Steps[0].IsBootstrap || budget.Steps[0].InstanceID != "bag-2h" {
+		t.Fatalf("expected 2H bootstrap step listed first in shopping list, got %+v", budget.Steps)
+	}
+
+	// Only upgrading 1H (Shield stays at 305) saves 0 crests -> must NOT trigger 2H bootstrap.
+	if _, _, ok := TryTwoHandBootstrapPair(protWar, mh321, ohCands[0], ModeAllCurrency, rules, hw); ok {
+		t.Fatalf("expected no 2H bootstrap when only 1 weapon is upgraded (0 crests saved)")
+	}
+
+	// Rogue (ClassID 4) cannot equip 2H weapons -> must NOT use a bag 2H sword.
+	rogue := protWar
+	rogue.ClassID = 4
+	if _, _, ok := TryTwoHandBootstrapPair(rogue, mh321, oh321, ModeAllCurrency, rules, hw); ok {
+		t.Fatalf("expected Rogue (cannot equip 2H) to never use bag 2H bootstrap")
+	}
+
+	// Lower-track Champion 5/6 (305) 2H saves 40 Hero crests (20 on 1H + 20 on Shield) for only 20 Champion crests!
+	champ2HBag := makeGear("bag-champ-2h", "bag", 2, wowthing.InvTwoHand, 2, 8, 260104, 973, "Champion", champBonuses, 5, 305)
+	protChamp := protWar
+	protChamp.Currencies = map[int]wowthing.CurrencyBalance{
+		3444: {CurrencyID: 3444, Quantity: 20},
+		3445: {CurrencyID: 3445, Quantity: 200},
+	}
+	protChamp.BagItems = []wowthing.GearItem{champ2HBag}
+	mh308 := mhCands[1]
+	oh308 := ohCands[1]
+	bMH2, bOH2, ok2 := TryTwoHandBootstrapPair(protChamp, mh308, oh308, ModeAllCurrency, rules, hw)
+	if !ok2 || bMH2.CrestCost != 0 || bOH2.CrestCost != 0 || bMH2.BootstrapSteps[0].CrestCurrency != 3444 || bMH2.BootstrapSteps[0].CrestCost != 20 {
+		t.Fatalf("expected Champion 2H (20 Champ crests) to unlock Hero 308 on both 1H and Shield, got ok=%v mh=%+v oh=%+v", ok2, bMH2, bOH2)
+	}
+}
+
+
 
 
 

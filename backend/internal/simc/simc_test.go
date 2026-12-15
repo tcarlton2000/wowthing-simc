@@ -1814,6 +1814,83 @@ func TestAllCurrency_BootstrapChampionTrinketUnlocksHeroTrinketUpgrade(t *testin
 	}
 }
 
+func TestAllCurrency_ProtWarriorUpgradesBag2HToUnlockBoth1HAndShield(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+
+	makeHero := func(inst, src string, slot, inv, classID, subID, itemID int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          fmt.Sprintf("Hero-%s", inst),
+			ItemLevel:     305,
+			Quality:       4,
+			InventoryType: inv,
+			ClassID:       classID,
+			SubclassID:    subID,
+			PrimaryStat:   PrimaryStatStrength,
+			BonusIDs:      []int{heroBonuses[0]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       974,
+				TrackName:     "Hero",
+				CurrentRank:   1,
+				MaxRank:       6,
+				BonusID:       heroBonuses[0],
+				TrackBonusIDs: heroBonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	prot := sampleCharacter()
+	prot.ClassID = 1
+	prot.ActiveSpecID = 73 // Protection Warrior (only uses 1H + Shield in combat)
+	prot.SpecName = "Protection"
+	prot.SpecSlug = "protection"
+	prot.Role = "tank"
+	prot.Gold = 50000
+	prot.Currencies = map[int]wowthing.CurrencyBalance{
+		3445: {CurrencyID: 3445, Quantity: 100}, // Only 100 Hero crests!
+	}
+	prot.EquippedItems[wowthing.SlotMainHand] = makeHero("eq-16", "equipped", wowthing.SlotMainHand, wowthing.InvOneHand, ItemClassWeapon, Weapon1HSword, 261001)
+	prot.EquippedItems[wowthing.SlotOffHand] = makeHero("eq-17", "equipped", wowthing.SlotOffHand, wowthing.InvOffHand, ItemClassArmor, ArmorShield, 261002)
+	prot.BagItems = []wowthing.GearItem{
+		makeHero("bag-2h", "bag", 1, wowthing.InvTwoHand, ItemClassWeapon, Weapon2HSword, 261003),
+	}
+
+	// Stage 0 screening must include the 1H 321 + Shield 321 weapon combo via bag 2H bootstrap even with only 100 Hero crests.
+	screenCands, _ := BuildSingleSlotScreenCandidates(prot, rules, OptimizeOptions{Mode: upgrades.ModeAllCurrency})
+	screenedBoth321 := false
+	for _, sc := range screenCands {
+		if sc.Slots[wowthing.SlotMainHand].TargetItemLvl == 321 && sc.Slots[wowthing.SlotOffHand].TargetItemLvl == 321 {
+			screenedBoth321 = true
+			break
+		}
+	}
+	if !screenedBoth321 {
+		t.Fatalf("expected Stage 0 screening to include 1H 321 + Shield 321 via 100-crest bag 2H bootstrap")
+	}
+
+	// Beam search must select 1H 321 + Shield 321 as #1 using 100 Hero crests on bag-2h first.
+	gen := GenerateLegalLoadouts(prot, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 50,
+	})
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected legal candidates for Prot Warrior")
+	}
+	top := gen.Candidates[0]
+	if top.Slots[wowthing.SlotMainHand].TargetItemLvl != 321 || top.Slots[wowthing.SlotOffHand].TargetItemLvl != 321 {
+		t.Fatalf("expected #1 Prot Warrior candidate to upgrade both 1H and Shield to 321 via bag 2H, got MH=%d OH=%d budget=%+v",
+			top.Slots[wowthing.SlotMainHand].TargetItemLvl, top.Slots[wowthing.SlotOffHand].TargetItemLvl, top.Budget)
+	}
+	if top.Budget.CrestsSpent[3445] != 100 || len(top.Budget.Steps) != 3 || !top.Budget.Steps[0].IsBootstrap || top.Budget.Steps[0].InstanceID != "bag-2h" {
+		t.Fatalf("expected 100 Hero crests spent via bag-2h bootstrap first in shopping list, got %+v", top.Budget)
+	}
+}
+
 
 
 

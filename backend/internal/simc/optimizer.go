@@ -396,7 +396,7 @@ func BuildSingleSlotScreenCandidates(
 	for _, wCombo := range buildWeaponCombinationsWithFilter(
 		cleanWeapons, char, nil, 24,
 		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
-		isWeaponComboAffordable,
+		opts.Mode, rules, slotHW, isWeaponComboAffordable,
 	) {
 		wk := WeaponComboKey(wCombo)
 		if wk == baseWeaponKey || seenVariant[wk] {
@@ -624,7 +624,7 @@ func GenerateLegalLoadoutsWithScores(
 	if wChoices := buildWeaponCombinationsWithFilter(
 		cleanWeapons, char, variantDPS, 12,
 		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
-		isComboAffordable,
+		opts.Mode, rules, slotHW, isComboAffordable,
 	); len(wChoices) > 0 {
 		choices := make([]slotChoice, 0, len(wChoices))
 		for _, p := range wChoices {
@@ -637,13 +637,16 @@ func GenerateLegalLoadoutsWithScores(
 		groups = append(groups, choices)
 	}
 
-	// Sort each group by Stage 0 simulated DPS (if available), then item level.
+	// Sort each group by Stage 0 simulated DPS (if available), then item level, then lower total crest cost.
 	for gi := range groups {
 		sort.SliceStable(groups[gi], func(i, j int) bool {
 			if groups[gi][i].scoreDPS != groups[gi][j].scoreDPS {
 				return groups[gi][i].scoreDPS > groups[gi][j].scoreDPS
 			}
-			return groups[gi][i].scoreIlvl > groups[gi][j].scoreIlvl
+			if groups[gi][i].scoreIlvl != groups[gi][j].scoreIlvl {
+				return groups[gi][i].scoreIlvl > groups[gi][j].scoreIlvl
+			}
+			return slotChoiceTotalCrests(groups[gi][i]) < slotChoiceTotalCrests(groups[gi][j])
 		})
 	}
 
@@ -1847,7 +1850,19 @@ func buildWeaponCombinations(
 	maxCombos int,
 	pinMH, pinOH string,
 ) []map[int]upgrades.UpgradedItem {
-	return buildWeaponCombinationsWithFilter(pool, char, variantDPS, maxCombos, pinMH, pinOH, nil)
+	return buildWeaponCombinationsWithFilter(pool, char, variantDPS, maxCombos, pinMH, pinOH, upgrades.ModeExisting, upgrades.SeasonRules{}, nil, nil)
+}
+
+func comboTotalCrests(m map[int]upgrades.UpgradedItem) int {
+	total := 0
+	for _, u := range m {
+		total += u.TotalCrestCost()
+	}
+	return total
+}
+
+func slotChoiceTotalCrests(sc slotChoice) int {
+	return comboTotalCrests(sc.assignments)
 }
 
 func buildWeaponCombinationsWithFilter(
@@ -1856,6 +1871,9 @@ func buildWeaponCombinationsWithFilter(
 	variantDPS map[string]float64,
 	maxCombos int,
 	pinMH, pinOH string,
+	mode upgrades.Mode,
+	rules upgrades.SeasonRules,
+	slotHW map[int]int,
 	isAffordable func(map[int]upgrades.UpgradedItem) bool,
 ) []map[int]upgrades.UpgradedItem {
 	if len(pool) == 0 {
@@ -1877,6 +1895,43 @@ func buildWeaponCombinationsWithFilter(
 	if len(combos) == 0 {
 		// Fallback if the character owns zero on-spec weapons (e.g., logged out in off-spec gear with main weapons in bank).
 		combos = enumerateWeaponPairs(pool, char.ActiveSpecID)
+	}
+	// In all-currency mode, check whether upgrading an owned equippable 2H weapon in bags first
+	// saves crests across any MH+OH / 1H+Shield / dual-wield 1H+1H upgrade pair (before affordability
+	// filtering so e.g. 1H 321 + Shield 321 becomes affordable at 100 Hero crests via a bag Hero 2H).
+	if mode == upgrades.ModeAllCurrency && len(combos) > 0 && len(rules.Tracks) > 0 {
+		expanded := make([]map[int]upgrades.UpgradedItem, 0, len(combos))
+		for _, c := range combos {
+			mh, hasMH := c[wowthing.SlotMainHand]
+			oh, hasOH := c[wowthing.SlotOffHand]
+			if hasMH && hasOH {
+				if bootMH, bootOH, ok := upgrades.TryTwoHandBootstrapPair(char, mh, oh, mode, rules, slotHW); ok {
+					bootCombo := map[int]upgrades.UpgradedItem{
+						wowthing.SlotMainHand: bootMH,
+						wowthing.SlotOffHand:  bootOH,
+					}
+					// If the 2H bootstrap uses the exact same crest currency at strictly fewer crests
+					// (e.g. 100 Hero via bag Hero 2H instead of 200 Hero directly), prefer it directly;
+					// if it uses a lower-tier crest currency (e.g. Champion 2H for Hero 1H+Shield),
+					// keep both so the beam can trade off between tiers.
+					bootCur := 0
+					if len(bootMH.BootstrapSteps) > 0 {
+						bootCur = bootMH.BootstrapSteps[0].CrestCurrency
+					}
+					sameCurrency := bootCur > 0 &&
+						(mh.CrestCost == 0 || mh.CrestCurrency == bootCur) &&
+						(oh.CrestCost == 0 || oh.CrestCurrency == bootCur)
+					if sameCurrency && comboTotalCrests(bootCombo) < comboTotalCrests(c) {
+						expanded = append(expanded, bootCombo)
+						continue
+					}
+					expanded = append(expanded, c, bootCombo)
+					continue
+				}
+			}
+			expanded = append(expanded, c)
+		}
+		combos = expanded
 	}
 	if isAffordable != nil && len(combos) > 0 {
 		affordable := make([]map[int]upgrades.UpgradedItem, 0, len(combos))
@@ -1908,7 +1963,11 @@ func buildWeaponCombinationsWithFilter(
 			if di != dj {
 				return di > dj
 			}
-			return weaponComboScore(combos[i]) > weaponComboScore(combos[j])
+			si, sj := weaponComboScore(combos[i]), weaponComboScore(combos[j])
+			if si != sj {
+				return si > sj
+			}
+			return comboTotalCrests(combos[i]) < comboTotalCrests(combos[j])
 		})
 		eqMH := char.EquippedItems[wowthing.SlotMainHand].InstanceID
 		eqOH := char.EquippedItems[wowthing.SlotOffHand].InstanceID

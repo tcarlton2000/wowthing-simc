@@ -809,6 +809,272 @@ func findSlotBootstrapPlan(
 	return capIlvl, chosen
 }
 
+// classCanEquip2HWeapon reports whether a WoW class can equip a 2H weapon of the given item subclass
+// (and therefore upgrade it at the Item Upgrader to raise the RedundancyTwohand watermark).
+func classCanEquip2HWeapon(classID, subclassID int) bool {
+	switch classID {
+	case 1: // Warrior: 2H Axe, 2H Mace, Polearm, 2H Sword, Staff, Bow, Gun, Crossbow
+		return subclassID == 1 || subclassID == 2 || subclassID == 3 || subclassID == 5 || subclassID == 6 || subclassID == 8 || subclassID == 10 || subclassID == 18
+	case 2: // Paladin: 2H Axe, 2H Mace, Polearm, 2H Sword
+		return subclassID == 1 || subclassID == 5 || subclassID == 6 || subclassID == 8
+	case 3: // Hunter: 2H Axe, Bow, Gun, Polearm, 2H Sword, Staff, Crossbow
+		return subclassID == 1 || subclassID == 2 || subclassID == 3 || subclassID == 6 || subclassID == 8 || subclassID == 10 || subclassID == 18
+	case 5, 8, 9: // Priest, Mage, Warlock: Staff
+		return subclassID == 10
+	case 6: // Death Knight: 2H Axe, 2H Mace, Polearm, 2H Sword
+		return subclassID == 1 || subclassID == 5 || subclassID == 6 || subclassID == 8
+	case 7: // Shaman: 2H Axe, 2H Mace, Staff
+		return subclassID == 1 || subclassID == 5 || subclassID == 10
+	case 10: // Monk: Polearm, Staff
+		return subclassID == 6 || subclassID == 10
+	case 11: // Druid: 2H Mace, Polearm, Staff
+		return subclassID == 5 || subclassID == 6 || subclassID == 10
+	case 13: // Evoker: 2H Axe, 2H Mace, 2H Sword, Staff
+		return subclassID == 1 || subclassID == 5 || subclassID == 8 || subclassID == 10
+	default: // Rogue (4), Demon Hunter (12) cannot equip 2H weapons
+		return false
+	}
+}
+
+func recomputeItemCrestCostWithHighWater(
+	u UpgradedItem,
+	effectiveHW int,
+	rules SeasonRules,
+	warbandDisc bool,
+) int {
+	if u.BaseItem.Upgrade == nil || u.TargetRank <= u.BaseItem.Upgrade.CurrentRank {
+		return 0
+	}
+	track, ok := rules.TrackByID(u.BaseItem.Upgrade.TrackID)
+	if !ok {
+		return u.CrestCost
+	}
+	cumCrests := 0
+	for rk := u.BaseItem.Upgrade.CurrentRank + 1; rk <= u.TargetRank; rk++ {
+		ilvl := rankItemLevel(track, u.BaseItem.ItemLevel, u.BaseItem.Upgrade.CurrentRank, rk)
+		if ilvl > effectiveHW {
+			step := track.CrestsPerRank
+			if warbandDisc && rules.WarbandDiscountPct > 0 {
+				step = int(math.Floor(float64(step) * float64(100-rules.WarbandDiscountPct) / 100.0))
+			}
+			cumCrests += step
+		}
+	}
+	return cumCrests
+}
+
+// TryTwoHandBootstrapPair checks whether upgrading an owned equippable 2H weapon in bags first
+// raises RedundancyTwohand high enough to save crests across a 2-slot MH+OH / 1H+Shield / DW 1H+1H
+// upgrade pair (e.g. Prot Warrior upgrading a bag Hero 2H 305->321 for 100 Hero crests so both
+// Hero 1H and Hero Shield upgrade 305->321 for 0 Hero crests instead of 200 Hero crests total).
+func TryTwoHandBootstrapPair(
+	char wowthing.CharacterProfile,
+	mh, oh UpgradedItem,
+	mode Mode,
+	rules SeasonRules,
+	slotHighWater map[int]int,
+) (UpgradedItem, UpgradedItem, bool) {
+	if mode != ModeAllCurrency || mh.HasBootstrap() || oh.HasBootstrap() {
+		return mh, oh, false
+	}
+	if mh.BaseItem.InventoryType == wowthing.InvTwoHand || oh.BaseItem.InventoryType == wowthing.InvTwoHand {
+		return mh, oh, false
+	}
+	if mh.CrestCost == 0 && oh.CrestCost == 0 {
+		return mh, oh, false
+	}
+
+	mhRSlot, hasMhSlot := wowthing.RedundancySlotForInventoryType(mh.BaseItem.InventoryType)
+	ohRSlot, hasOhSlot := wowthing.RedundancySlotForInventoryType(oh.BaseItem.InventoryType)
+	if !hasMhSlot || !hasOhSlot {
+		return mh, oh, false
+	}
+	mhHW := slotHighWater[mhRSlot]
+	ohHW := slotHighWater[ohRSlot]
+	twoHandHW := slotHighWater[wowthing.RedundancyTwohand]
+
+	var mhTrack, ohTrack TrackRule
+	hasMhTrack, hasOhTrack := false, false
+	if mh.BaseItem.Upgrade != nil {
+		mhTrack, hasMhTrack = rules.TrackByID(mh.BaseItem.Upgrade.TrackID)
+	}
+	if oh.BaseItem.Upgrade != nil {
+		ohTrack, hasOhTrack = rules.TrackByID(oh.BaseItem.Upgrade.TrackID)
+	}
+	maxWeaponTierOrder := 0
+	if hasMhTrack && mh.CrestCost > 0 && mhTrack.TierOrder > maxWeaponTierOrder {
+		maxWeaponTierOrder = mhTrack.TierOrder
+	}
+	if hasOhTrack && oh.CrestCost > 0 && ohTrack.TierOrder > maxWeaponTierOrder {
+		maxWeaponTierOrder = ohTrack.TierOrder
+	}
+	if maxWeaponTierOrder == 0 {
+		return mh, oh, false
+	}
+	mhWarband := hasMhTrack && HasWarbandDiscount(char, mhTrack, slotHighWater)
+	ohWarband := hasOhTrack && HasWarbandDiscount(char, ohTrack, slotHighWater)
+
+	// Collect all owned equippable 2H weapons (excluding mh/oh themselves).
+	allOwned := make([]wowthing.GearItem, 0, len(char.EquippedItems)+len(char.BagItems))
+	for _, it := range char.EquippedItems {
+		allOwned = append(allOwned, it)
+	}
+	for _, it := range char.BagItems {
+		allOwned = append(allOwned, it)
+	}
+
+	pairMinTarget := mh.TargetItemLvl
+	if oh.TargetItemLvl < pairMinTarget {
+		pairMinTarget = oh.TargetItemLvl
+	}
+	pairMaxTarget := mh.TargetItemLvl
+	if oh.TargetItemLvl > pairMaxTarget {
+		pairMaxTarget = oh.TargetItemLvl
+	}
+
+	origTotalCrests := mh.CrestCost + oh.CrestCost
+
+	found := false
+	var bestMH, bestOH UpgradedItem
+	bestTotalCrests := origTotalCrests
+	var bestTotalGold int64
+	bestInstID := ""
+
+	for _, w2h := range allOwned {
+		if w2h.InstanceID == "" || w2h.InstanceID == mh.BaseItem.InstanceID || w2h.InstanceID == oh.BaseItem.InstanceID {
+			continue
+		}
+		rSlot, ok := wowthing.RedundancySlotForInventoryType(w2h.InventoryType)
+		if !ok || rSlot != wowthing.RedundancyTwohand || w2h.SubclassID == 19 { // exclude Wands
+			continue
+		}
+		if w2h.ClassID != 2 || !classCanEquip2HWeapon(char.ClassID, w2h.SubclassID) {
+			continue
+		}
+		if w2h.Upgrade == nil || !w2h.Upgrade.CurrentSeason || w2h.Upgrade.CurrentRank <= 0 || w2h.Upgrade.CurrentRank >= w2h.Upgrade.MaxRank {
+			continue
+		}
+		w2hTrack, ok := rules.TrackByID(w2h.Upgrade.TrackID)
+		if !ok || len(w2hTrack.ItemLevels) == 0 {
+			continue
+		}
+		// Never burn higher-tier crests (e.g. Myth 2H) to discount lower-tier weapons.
+		if w2hTrack.TierOrder > maxWeaponTierOrder {
+			continue
+		}
+		if w2h.ItemLevel <= 0 || w2h.ItemLevel < w2hTrack.ItemLevels[0]-5 {
+			continue
+		}
+
+		w2hMaxRank := w2h.Upgrade.MaxRank
+		if w2hMaxRank > len(w2hTrack.ItemLevels) {
+			w2hMaxRank = len(w2hTrack.ItemLevels)
+		}
+		w2hWarband := HasWarbandDiscount(char, w2hTrack, slotHighWater)
+		maxW2HCrests := MaxAffordableCrestsForTrack(w2hTrack.TrackID, rules, char.Currencies)
+
+		// Try candidate target ranks on w2h that raise Twohand watermark into [minTarget, maxTarget] or w2h cap.
+		w2hCumCrests := 0
+		var w2hCumGold int64
+		for rk := w2h.Upgrade.CurrentRank + 1; rk <= w2hMaxRank; rk++ {
+			bootIlvl := rankItemLevel(w2hTrack, w2h.ItemLevel, w2h.Upgrade.CurrentRank, rk)
+			stepCrest := 0
+			if bootIlvl > twoHandHW {
+				stepCrest = w2hTrack.CrestsPerRank
+				if w2hWarband && rules.WarbandDiscountPct > 0 {
+					stepCrest = int(math.Floor(float64(stepCrest) * float64(100-rules.WarbandDiscountPct) / 100.0))
+				}
+			}
+			w2hCumCrests += stepCrest
+			w2hCumGold += w2hTrack.GoldPerRank
+
+			if w2hCumCrests > maxW2HCrests || w2hCumGold+mh.GoldCost+oh.GoldCost > char.Gold {
+				break
+			}
+			if bootIlvl > pairMaxTarget {
+				break
+			}
+			// Only evaluate watermark milestones that align with the pair's targets or the 2H track cap.
+			if bootIlvl != pairMinTarget && bootIlvl != pairMaxTarget && rk != w2hMaxRank {
+				continue
+			}
+
+			effMhHW := mhHW
+			if bootIlvl > effMhHW {
+				effMhHW = bootIlvl
+			}
+			effOhHW := ohHW
+			if bootIlvl > effOhHW {
+				effOhHW = bootIlvl
+			}
+
+			newMhCrests := recomputeItemCrestCostWithHighWater(mh, effMhHW, rules, mhWarband)
+			newOhCrests := recomputeItemCrestCostWithHighWater(oh, effOhHW, rules, ohWarband)
+			savedHigher := (mh.CrestCost - newMhCrests) + (oh.CrestCost - newOhCrests)
+			if savedHigher <= 0 {
+				continue
+			}
+
+			// Verify genuine crest savings:
+			// - Same tier: strictly fewer total crests (e.g. 100 Hero instead of 200 Hero).
+			// - Lower tier: strictly fewer lower-tier crests than vendor 45->15 conversion for savedHigher.
+			isBetter := false
+			if w2hTrack.TierOrder == maxWeaponTierOrder {
+				isBetter = w2hCumCrests < savedHigher
+			} else {
+				if rules.UpConversionCost > 0 && rules.UpConversionYield > 0 {
+					trades := (savedHigher + rules.UpConversionYield - 1) / rules.UpConversionYield
+					vendorCost := trades * rules.UpConversionCost
+					isBetter = w2hCumCrests < vendorCost
+				} else {
+					isBetter = w2hCumCrests <= savedHigher
+				}
+			}
+			if !isBetter {
+				continue
+			}
+
+			totalCrests := w2hCumCrests + newMhCrests + newOhCrests
+			totalGold := w2hCumGold + mh.GoldCost + oh.GoldCost
+			if !found || totalCrests < bestTotalCrests ||
+				(totalCrests == bestTotalCrests && totalGold < bestTotalGold) ||
+				(totalCrests == bestTotalCrests && totalGold == bestTotalGold && w2h.InstanceID < bestInstID) {
+				found = true
+				bestTotalCrests = totalCrests
+				bestTotalGold = totalGold
+				bestInstID = w2h.InstanceID
+
+				mhCopy := mh
+				ohCopy := oh
+				mhCopy.CrestCost = newMhCrests
+				mhCopy.WarbandDisc = mhWarband && newMhCrests > 0
+				ohCopy.CrestCost = newOhCrests
+				ohCopy.WarbandDisc = ohWarband && newOhCrests > 0
+				mhCopy.BootstrapSteps = []UpgradeStep{{
+					InstanceID:    w2h.InstanceID,
+					ItemID:        w2h.ItemID,
+					ItemName:      w2h.Name,
+					SlotName:      "2h weapon",
+					TrackName:     w2hTrack.Name,
+					FromRank:      w2h.Upgrade.CurrentRank,
+					ToRank:        rk,
+					FromItemLevel: w2h.ItemLevel,
+					ToItemLevel:   bootIlvl,
+					CrestCurrency: w2hTrack.CrestCurrencyID,
+					CrestName:     w2hTrack.CrestName,
+					CrestCost:     w2hCumCrests,
+					GoldCost:      w2hCumGold,
+					IsBootstrap:   true,
+				}}
+				bestMH = mhCopy
+				bestOH = ohCopy
+			}
+		}
+	}
+
+	return bestMH, bestOH, found
+}
+
 // MaxAffordableCrestsForTrack computes the exact upper bound on crests available for a single
 // upgrade track assuming all lower-tier crests are converted upward along the track ladder.
 func MaxAffordableCrestsForTrack(trackID int, rules SeasonRules, currencies map[int]wowthing.CurrencyBalance) int {
