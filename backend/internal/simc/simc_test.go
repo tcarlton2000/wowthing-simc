@@ -2067,6 +2067,326 @@ func TestDuplicateDualWieldAndRingDeduplication(t *testing.T) {
 	}
 }
 
+func TestTierAppearanceCurrencyPriorityOptionA(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12841, 12842, 12843, 12844, 12845, 12846}
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+	mythBonuses := []int{12849, 12850, 12851, 12852, 12853, 12854}
+
+	makeArmor := func(slot, inv, trackID int, trackName string, bonuses []int, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    fmt.Sprintf("eq-%d-%s", slot, trackName),
+			Source:        "equipped",
+			Slot:          slot,
+			ItemID:        271000 + slot,
+			Name:          fmt.Sprintf("%s Slot %d", trackName, slot),
+			ItemLevel:     ilvl,
+			InventoryType: inv,
+			ClassID:       ItemClassArmor,
+			SubclassID:    ArmorLeather,
+			BonusIDs:      []int{bonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       trackID,
+				TrackName:     trackName,
+				CurrentRank:   rank,
+				MaxRank:       6,
+				BonusID:       bonuses[rank-1],
+				TrackBonusIDs: bonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	slotToInv := map[int]int{
+		wowthing.SlotHead:      wowthing.InvHead,
+		wowthing.SlotShoulders: wowthing.InvShoulders,
+		wowthing.SlotBack:      wowthing.InvBack,
+		wowthing.SlotChest:     wowthing.InvChest,
+		wowthing.SlotWrist:     wowthing.InvWrist,
+		wowthing.SlotHands:     wowthing.InvHands,
+		wowthing.SlotWaist:     wowthing.InvWaist,
+		wowthing.SlotLegs:      wowthing.InvLegs,
+		wowthing.SlotFeet:      wowthing.InvFeet,
+	}
+
+	baseChar := func(heroCrests int) wowthing.CharacterProfile {
+		eq := make(map[int]wowthing.GearItem)
+		for slot, inv := range slotToInv {
+			eq[slot] = makeArmor(slot, inv, 974, "Hero", heroBonuses, 6, 321)
+		}
+		eq[wowthing.SlotMainHand] = wowthing.GearItem{
+			InstanceID: "eq-mh", Source: "equipped", Slot: wowthing.SlotMainHand,
+			ItemID: 272277, Name: "Hero Glaive", ItemLevel: 305,
+			InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive,
+			PrimaryStat: PrimaryStatIntellect, BonusIDs: []int{heroBonuses[0]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+				BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+			},
+		}
+		eq[wowthing.SlotOffHand] = wowthing.GearItem{
+			InstanceID: "eq-oh", Source: "equipped", Slot: wowthing.SlotOffHand,
+			ItemID: 272278, Name: "Off Glaive", ItemLevel: 305,
+			InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive,
+			PrimaryStat: PrimaryStatIntellect,
+		}
+		return wowthing.CharacterProfile{
+			Name:          "TransmogDH",
+			ClassID:       12,
+			ActiveSpecID:  1480,
+			SpecName:      "Devourer",
+			Gold:          10000,
+			EquippedItems: eq,
+			Currencies: map[int]wowthing.CurrencyBalance{
+				3445: {CurrencyID: 3445, Name: "Hero Mistcrest", Quantity: heroCrests},
+			},
+		}
+	}
+
+	heroOnlyOpts := OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 100,
+		TierAppearance:  upgrades.TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}},
+	}
+
+	// Scenario A (Option A): Only 8/9 armor slots have Hero (Feet is Champion 6/6, Head is Hero 4/6).
+	// Even with 200 spare Hero crests, Hero Weapon MUST NOT spend crests because Feet hasn't reached Hero 6/6,
+	// while Hero Head DOES upgrade to 6/6 and a 0-crest gold-only upgrade on a ring/weapon STILL works!
+	charA := baseChar(200)
+	charA.EquippedItems[wowthing.SlotFeet] = makeArmor(wowthing.SlotFeet, wowthing.InvFeet, 973, "Champion", champBonuses, 6, 308)
+	charA.EquippedItems[wowthing.SlotHead] = makeArmor(wowthing.SlotHead, wowthing.InvHead, 974, "Hero", heroBonuses, 4, 315)
+	// Add a free 0-crest gold-only upgrade on a ring (slotHW[Finger] = 308, ring at 305 -> 308 for 0 crests).
+	charA.EquippedItems[wowthing.SlotRing1] = wowthing.GearItem{
+		InstanceID: "eq-r1", Source: "equipped", Slot: wowthing.SlotRing1,
+		ItemID: 275526, Name: "Hero Ring", ItemLevel: 305, InventoryType: wowthing.InvFinger,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	charA.HighestItemLevel = map[int]int{wowthing.RedundancyFinger: 308}
+
+	genA := GenerateLegalLoadouts(charA, rules, heroOnlyOpts)
+	if len(genA.Candidates) == 0 {
+		t.Fatalf("Scenario A: expected non-empty candidates")
+	}
+	foundHeadMax := false
+	foundFreeRing := false
+	for _, c := range genA.Candidates {
+		if mh := c.Slots[wowthing.SlotMainHand]; mh.TotalCrestCost() > 0 {
+			t.Fatalf("Scenario A: weapon must NOT spend crests while Feet is Champion (not all 9 armor slots maxed), got MH=%+v", mh)
+		}
+		if r1 := c.Slots[wowthing.SlotRing1]; r1.TotalCrestCost() > 0 {
+			t.Fatalf("Scenario A: ring must NOT spend crests while Feet is Champion, got R1=%+v", r1)
+		}
+		if r1 := c.Slots[wowthing.SlotRing1]; r1.TargetItemLvl == 308 && r1.TotalCrestCost() == 0 {
+			foundFreeRing = true
+		}
+		if head := c.Slots[wowthing.SlotHead]; head.TargetItemLvl == 321 {
+			foundHeadMax = true
+		}
+	}
+	if !foundHeadMax {
+		t.Fatalf("Scenario A: expected Hero Head to upgrade to 6/6 (321)")
+	}
+	if !foundFreeRing {
+		t.Fatalf("Scenario A: expected free (0-crest) gold-only ring upgrade to remain allowed")
+	}
+
+	// Scenario B: All 9 armor slots own Hero/Myth (7 Hero 6/6 + Myth 1/6 Belt + Hero 5/6 Head needing 20 crests),
+	// with 60 Hero crests available -> Head MUST reach 6/6 before Weapon can spend the remaining 40 Hero crests!
+	charB := baseChar(60)
+	charB.EquippedItems[wowthing.SlotWaist] = makeArmor(wowthing.SlotWaist, wowthing.InvWaist, 978, "Myth", mythBonuses, 1, 318)
+	charB.EquippedItems[wowthing.SlotHead] = makeArmor(wowthing.SlotHead, wowthing.InvHead, 974, "Hero", heroBonuses, 5, 318)
+
+	genB := GenerateLegalLoadouts(charB, rules, heroOnlyOpts)
+	foundHeadMaxAndWeaponUp := false
+	for _, c := range genB.Candidates {
+		head := c.Slots[wowthing.SlotHead]
+		mh := c.Slots[wowthing.SlotMainHand]
+		if mh.TotalCrestCost() > 0 && head.TargetRank < 6 {
+			t.Fatalf("Scenario B: weapon spent crests (%d) while Head was only %d/6", mh.TotalCrestCost(), head.TargetRank)
+		}
+		if head.TargetRank == 6 && mh.TargetItemLvl == 311 && mh.CrestCost == 40 {
+			foundHeadMaxAndWeaponUp = true
+		}
+	}
+	if !foundHeadMaxAndWeaponUp {
+		t.Fatalf("Scenario B: expected candidate that maxes Head to 6/6 (20 crests) and spends leftover 40 crests on Weapon (305->311)")
+	}
+
+	// Scenario C: All 9 armor slots own Hero/Myth, Head is Hero 4/6 (needs 40 crests), only 20 Hero crests available.
+	// Head cannot reach 6/6 -> Weapon must NOT spend crests, and the 20 crests go strictly to Head (4/6 -> 5/6).
+	charC := baseChar(20)
+	charC.EquippedItems[wowthing.SlotHead] = makeArmor(wowthing.SlotHead, wowthing.InvHead, 974, "Hero", heroBonuses, 4, 315)
+	genC := GenerateLegalLoadouts(charC, rules, heroOnlyOpts)
+	foundHead5 := false
+	for _, c := range genC.Candidates {
+		if mh := c.Slots[wowthing.SlotMainHand]; mh.TotalCrestCost() > 0 {
+			t.Fatalf("Scenario C: weapon must NOT spend crests when Head cannot reach 6/6, got MH=%+v", mh)
+		}
+		if head := c.Slots[wowthing.SlotHead]; head.TargetRank == 5 && head.CrestCost == 20 {
+			foundHead5 = true
+		}
+	}
+	if !foundHead5 {
+		t.Fatalf("Scenario C: expected Hero Head to upgrade 4/6 -> 5/6 with the 20 Hero crests")
+	}
+}
+
+func TestTierSetPreservationWithoutCatalystAndBootstrapDedup(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12841, 12842, 12843, 12844, 12845, 12846}
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+
+	makeHero := func(inst, src string, slot, inv, itemID int, name string) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID: inst, Source: src, Slot: slot, ItemID: itemID, Name: name,
+			ItemLevel: 305, InventoryType: inv, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+			BonusIDs: []int{heroBonuses[0]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+				BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+			},
+		}
+	}
+	makeChampFodder := func(inst string, slot, inv, itemID int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID: inst, Source: "bag", Slot: slot, ItemID: itemID, Name: "Champ Fodder",
+			ItemLevel: 305, InventoryType: inv, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+			BonusIDs: []int{champBonuses[4]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID: 973, TrackName: "Champion", CurrentRank: 5, MaxRank: 6,
+				BonusID: champBonuses[4], TrackBonusIDs: champBonuses, CurrentSeason: true,
+			},
+		}
+	}
+
+	// Reproduces Forfite run 53e4990d (Catalyst OFF, QE Live without Stage 0):
+	// Equipped S2 Tier Head (271528) + S2 Tier Hands (271529), bag non-tier Hero Hands ("bag-1" < "eq-10"),
+	// plus Champion bag fodder across Head, Chest, Wrist, Hands that previously caused 2^4=16 identical-gear
+	// bootstrap permutations and pushed S2 Tier Hands out of top candidates.
+	char := wowthing.CharacterProfile{
+		Name:         "Forfite",
+		ClassID:      11,
+		ActiveSpecID: 105,
+		SpecName:     "Restoration",
+		Role:         "heal",
+		Gold:         20000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Name: "Champion Mistcrest", Quantity: 100},
+			3445: {CurrencyID: 3445, Name: "Hero Mistcrest", Quantity: 400},
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead:  makeHero("eq-1", "equipped", wowthing.SlotHead, wowthing.InvHead, 271528, "Enigmatic Dreamwatcher's Somnolent Stare"),
+			wowthing.SlotChest: makeHero("eq-5", "equipped", wowthing.SlotChest, wowthing.InvChest, 275516, "Preyhunter's Sleek Jerkin"),
+			wowthing.SlotWrist: makeHero("eq-9", "equipped", wowthing.SlotWrist, wowthing.InvWrist, 275512, "Preyhunter's Sleek Armlets"),
+			wowthing.SlotHands: makeHero("eq-10", "equipped", wowthing.SlotHands, wowthing.InvHands, 271529, "Enigmatic Dreamwatcher's Gauntlets"),
+		},
+		BagItems: []wowthing.GearItem{
+			makeHero("bag-1", "bag", 1, wowthing.InvHands, 272241, "Miststalker's Grips"),
+			makeChampFodder("bag-c-head", 2, wowthing.InvHead, 279001),
+			makeChampFodder("bag-c-chest", 3, wowthing.InvChest, 279002),
+			makeChampFodder("bag-c-wrist", 4, wowthing.InvWrist, 279003),
+			makeChampFodder("bag-c-hands", 5, wowthing.InvHands, 279004),
+		},
+	}
+
+	gen := GenerateLegalLoadouts(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 40,
+	})
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected non-empty candidates")
+	}
+
+	// 1. Top candidate must preserve S2 2pc (271528 Head + 271529 Hands at 321) instead of swapping to bag-1!
+	top := gen.Candidates[0]
+	if top.Slots[wowthing.SlotHands].BaseItem.ItemID != 271529 || top.Slots[wowthing.SlotHands].TargetItemLvl != 321 {
+		t.Fatalf("expected #1 candidate to keep S2 tier Hands (271529) upgraded to 321, got %+v", top.Slots[wowthing.SlotHands])
+	}
+
+	// 2. Identical gear sets must be deduplicated (no duplicate gear signatures across candidates)
+	//    and the Hero-crest-saving Champion-bootstrapped path must be preferred for that gear set!
+	seenGear := make(map[string]bool, len(gen.Candidates))
+	for _, c := range gen.Candidates {
+		sig := loadoutGearSignature(c.Slots)
+		if seenGear[sig] {
+			t.Fatalf("found duplicate identical-gear bootstrap candidate in finalized list: %s", c.ID)
+		}
+		seenGear[sig] = true
+	}
+	if top.Budget.CrestsSpent[3444] == 0 {
+		t.Fatalf("expected deduplicated top 321 candidate to prefer Hero-crest-saving Champion bootstrap path, got crests=%+v", top.Budget.CrestsSpent)
+	}
+}
+
+func TestWeaponDiversitySafeguardPreventsStage0Crowding(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	char := wowthing.CharacterProfile{
+		Name:         "Forfite",
+		ClassID:      11,
+		ActiveSpecID: 105,
+		SpecName:     "Restoration",
+		Role:         "heal",
+		Gold:         10000,
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead:     {InstanceID: "eq-head", Source: "equipped", Slot: wowthing.SlotHead, ItemID: 271528, Name: "Head A", ItemLevel: 305, InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorLeather},
+			wowthing.SlotNeck:     {InstanceID: "eq-neck", Source: "equipped", Slot: wowthing.SlotNeck, ItemID: 275530, Name: "Neck A", ItemLevel: 305, InventoryType: wowthing.InvNeck, ClassID: ItemClassArmor, SubclassID: ArmorMisc},
+			wowthing.SlotBack:     {InstanceID: "eq-back", Source: "equipped", Slot: wowthing.SlotBack, ItemID: 275522, Name: "Back A", ItemLevel: 305, InventoryType: wowthing.InvBack, ClassID: ItemClassArmor, SubclassID: ArmorMisc},
+			wowthing.SlotWrist:    {InstanceID: "eq-wrist", Source: "equipped", Slot: wowthing.SlotWrist, ItemID: 275512, Name: "Wrist A", ItemLevel: 305, InventoryType: wowthing.InvWrist, ClassID: ItemClassArmor, SubclassID: ArmorLeather},
+			wowthing.SlotWaist:    {InstanceID: "eq-waist", Source: "equipped", Slot: wowthing.SlotWaist, ItemID: 275513, Name: "Waist A", ItemLevel: 305, InventoryType: wowthing.InvWaist, ClassID: ItemClassArmor, SubclassID: ArmorLeather},
+			wowthing.SlotMainHand: {InstanceID: "eq-scepter", Source: "equipped", Slot: wowthing.SlotMainHand, ItemID: 272273, Name: "Enshrined Ceremonial Scepter", ItemLevel: 305, InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: WeaponStaff, PrimaryStat: PrimaryStatIntellect},
+		},
+		BagItems: []wowthing.GearItem{
+			{InstanceID: "bag-cane", Source: "bag", Slot: 1, ItemID: 245770, Name: "Aln'hara Cane", ItemLevel: 285, InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: WeaponStaff, PrimaryStat: PrimaryStatIntellect},
+			{InstanceID: "bag-neck", Source: "bag", Slot: 2, ItemID: 279011, Name: "Neck B", ItemLevel: 305, InventoryType: wowthing.InvNeck, ClassID: ItemClassArmor, SubclassID: ArmorMisc},
+			{InstanceID: "bag-back", Source: "bag", Slot: 3, ItemID: 275525, Name: "Back B", ItemLevel: 305, InventoryType: wowthing.InvBack, ClassID: ItemClassArmor, SubclassID: ArmorMisc},
+			{InstanceID: "bag-wrist", Source: "bag", Slot: 4, ItemID: 275519, Name: "Wrist B", ItemLevel: 305, InventoryType: wowthing.InvWrist, ClassID: ItemClassArmor, SubclassID: ArmorLeather},
+			{InstanceID: "bag-waist", Source: "bag", Slot: 5, ItemID: 272245, Name: "Waist B", ItemLevel: 305, InventoryType: wowthing.InvWaist, ClassID: ItemClassArmor, SubclassID: ArmorLeather},
+		},
+	}
+
+	// Stage 0 gives bag-cane a tiny +3.1 lead over eq-scepter (0.0), while the 2^4=16 armor/neck combos
+	// span only 0..1.5 points — so without weapon diversity, all 12 slots would have bag-cane and 0 would have eq-scepter!
+	variantDPS := map[string]float64{
+		"w:bag-cane@0":   3.1,
+		"w:eq-scepter@0": 0.0,
+		"bag-neck@0":     0.6,
+		"bag-back@0":     0.4,
+		"bag-wrist@0":    0.3,
+		"bag-waist@0":    0.2,
+	}
+
+	gen := GenerateLegalLoadoutsWithScores(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeExisting,
+		MaxCombinations: 12,
+	}, variantDPS)
+
+	if len(gen.Candidates) > 12 {
+		t.Fatalf("expected candidates capped at MaxCombinations=12, got %d", len(gen.Candidates))
+	}
+
+	foundBestArmorWithCane := false
+	foundBestArmorWithScepter := false
+	for _, c := range gen.Candidates {
+		bestArmor := c.Slots[wowthing.SlotNeck].BaseItem.InstanceID == "bag-neck" &&
+			c.Slots[wowthing.SlotBack].BaseItem.InstanceID == "bag-back" &&
+			c.Slots[wowthing.SlotWrist].BaseItem.InstanceID == "bag-wrist" &&
+			c.Slots[wowthing.SlotWaist].BaseItem.InstanceID == "bag-waist"
+		if bestArmor && c.Slots[wowthing.SlotMainHand].BaseItem.InstanceID == "bag-cane" {
+			foundBestArmorWithCane = true
+		}
+		if bestArmor && c.Slots[wowthing.SlotMainHand].BaseItem.InstanceID == "eq-scepter" {
+			foundBestArmorWithScepter = true
+		}
+	}
+	if !foundBestArmorWithCane || !foundBestArmorWithScepter {
+		t.Fatalf("expected top armor loadout tested with BOTH bag-cane and eq-scepter, got cane=%v scepter=%v", foundBestArmorWithCane, foundBestArmorWithScepter)
+	}
+}
+
 
 
 

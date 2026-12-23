@@ -1,5 +1,13 @@
 export type UpgradeMode = 'existing' | 'gold-only' | 'all-currency';
 
+export type UpgradeTrackName = 'Adventurer' | 'Veteran' | 'Champion' | 'Hero' | 'Myth';
+
+export interface TierAppearanceOptions {
+  enabled: boolean;
+  tracks: UpgradeTrackName[];
+  catalyzeForAppearances?: boolean;
+}
+
 export type CatalystMinTrack = 'Veteran' | 'Champion' | 'Hero' | 'Myth';
 
 export interface CatalystOptions {
@@ -18,6 +26,7 @@ export interface CatalystStep {
   toItemName: string;
   trackName: string;
   itemLevel: number;
+  forAppearance?: boolean;
 }
 
 export interface UpgradeInfo {

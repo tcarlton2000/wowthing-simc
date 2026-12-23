@@ -326,6 +326,13 @@ func (r *Runner) RunOptimization(
 	if winnerSlots == nil {
 		winnerSlots = baselineSlots
 	}
+	if updatedSlots, updatedBudget, changed := upgrades.ApplyAppearanceCatalyst(char, winnerSlots, opts.Mode, rules, opts.Catalyst, opts.TierAppearance); changed {
+		winnerSlots = updatedSlots
+		topN[0].Budget = updatedBudget
+		topN[0].Swaps = computeSwaps(char.EquippedItems, winnerSlots)
+		ranked[0].Budget = updatedBudget
+		ranked[0].Swaps = topN[0].Swaps
+	}
 	altLoadouts := make([]map[int]upgrades.UpgradedItem, 0, len(topN)-1)
 	for _, rc := range topN[1:] {
 		if sl, ok := slotsByID[rc.CandidateID]; ok {

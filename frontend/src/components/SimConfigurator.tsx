@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import type { CatalystMinTrack, CatalystOptions, SimSettings, UpgradeMode } from '../types/api';
+import type {
+  CatalystMinTrack,
+  CatalystOptions,
+  SimSettings,
+  TierAppearanceOptions,
+  UpgradeMode,
+  UpgradeTrackName,
+} from '../types/api';
 
 interface ClampedNumberInputProps {
   id: string;
@@ -86,6 +93,7 @@ interface SimConfiguratorProps {
   mode: UpgradeMode;
   settings: SimSettings;
   catalyst?: CatalystOptions;
+  tierAppearance?: TierAppearanceOptions;
   availableCatalystCharges?: number;
   simcAvailable: boolean;
   qeAvailable?: boolean;
@@ -96,6 +104,7 @@ interface SimConfiguratorProps {
   onModeChange: (mode: UpgradeMode) => void;
   onSettingsChange: (next: SimSettings) => void;
   onCatalystChange?: (next: CatalystOptions) => void;
+  onTierAppearanceChange?: (next: TierAppearanceOptions) => void;
   onRunSim: () => void;
 }
 
@@ -105,6 +114,20 @@ const DEFAULT_CATALYST: CatalystOptions = {
   maxCharges: 0,
   allowedSlots: [1, 3, 5, 10, 7],
 };
+
+const DEFAULT_TIER_APPEARANCE: TierAppearanceOptions = {
+  enabled: false,
+  tracks: ['Hero'],
+  catalyzeForAppearances: false,
+};
+
+const UPGRADE_TRACK_OPTIONS: UpgradeTrackName[] = [
+  'Adventurer',
+  'Veteran',
+  'Champion',
+  'Hero',
+  'Myth',
+];
 
 const CATALYST_SLOTS: Array<{ slot: number; label: string }> = [
   { slot: 1, label: 'Head' },
@@ -129,6 +152,7 @@ export function SimConfigurator({
   mode,
   settings,
   catalyst = DEFAULT_CATALYST,
+  tierAppearance = DEFAULT_TIER_APPEARANCE,
   availableCatalystCharges = 0,
   simcAvailable,
   qeAvailable = false,
@@ -139,6 +163,7 @@ export function SimConfigurator({
   onModeChange,
   onSettingsChange,
   onCatalystChange,
+  onTierAppearanceChange,
   onRunSim,
 }: SimConfiguratorProps) {
   const update = <K extends keyof SimSettings>(key: K, value: SimSettings[K]) => {
@@ -147,6 +172,21 @@ export function SimConfigurator({
   const updateCatalyst = (patch: Partial<CatalystOptions>) => {
     if (!onCatalystChange) return;
     onCatalystChange({ ...catalyst, ...patch });
+  };
+  const activeTierAppearanceTracks: UpgradeTrackName[] =
+    tierAppearance.tracks.length > 0 ? tierAppearance.tracks : ['Hero'];
+  const updateTierAppearance = (patch: Partial<TierAppearanceOptions>) => {
+    if (!onTierAppearanceChange) return;
+    onTierAppearanceChange({ ...tierAppearance, ...patch });
+  };
+  const toggleTierAppearanceTrack = (track: UpgradeTrackName) => {
+    if (!onTierAppearanceChange) return;
+    const exists = activeTierAppearanceTracks.includes(track);
+    const next = exists
+      ? activeTierAppearanceTracks.filter((t) => t !== track)
+      : UPGRADE_TRACK_OPTIONS.filter((t) => activeTierAppearanceTracks.includes(t) || t === track);
+    if (next.length === 0) return; // Keep at least one track selected.
+    onTierAppearanceChange({ ...tierAppearance, tracks: next });
   };
   const activeCatalystSlots =
     catalyst.allowedSlots.length > 0 ? catalyst.allowedSlots : [1, 3, 5, 10, 7];
@@ -242,6 +282,90 @@ export function SimConfigurator({
           <span>Shared multi-slot crest + gold budget with crest up-conversion &amp; 50% Warband discounts.</span>
         </label>
       </div>
+
+      {onTierAppearanceChange && mode === 'all-currency' && (
+        <div style={{ marginTop: 14 }}>
+          <h3>Tier Appearance Currency Priority</h3>
+          <label className="checkbox-label" style={{ marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={tierAppearance.enabled}
+              disabled={disabled}
+              onChange={(e) => {
+                updateTierAppearance({
+                  enabled: e.target.checked,
+                  tracks: activeTierAppearanceTracks,
+                });
+              }}
+            />
+            <span>
+              Prioritize tier-appearance armor pieces for crest spending (until all 9 armor slots reach 6/6)
+            </span>
+          </label>
+          <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
+            Restricts crest upgrades to non-crafted seasonal armor (Head, Shoulders, Back, Chest, Wrist,
+            Hands, Waist, Legs, Feet) on the selected track(s) until all 9 armor slots reach 6/6. Free
+            (0-crest) upgrades remain allowed everywhere, and remaining crests unlock for weapons,
+            jewelry, trinkets, and other tracks once all 9 armor slots are maxed.
+          </p>
+
+          {tierAppearance.enabled && (
+            <>
+              <fieldset className="field" style={{ border: 0, padding: 0, margin: '0 0 10px 0' }}>
+                <legend style={{ fontSize: '0.82rem', color: 'var(--muted)', fontWeight: 600, padding: 0 }}>
+                  Allowed Tracks for Tier Appearance Upgrades (min 1)
+                </legend>
+                <div className="checkbox-grid" style={{ marginTop: 4 }}>
+                  {UPGRADE_TRACK_OPTIONS.map((track) => {
+                    const isChecked = activeTierAppearanceTracks.includes(track);
+                    const isLastChecked = isChecked && activeTierAppearanceTracks.length === 1;
+                    return (
+                      <label key={track} className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={disabled || isLastChecked}
+                          onChange={() => toggleTierAppearanceTrack(track)}
+                        />
+                        {track}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              <label className="checkbox-label" style={{ marginBottom: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(tierAppearance.catalyzeForAppearances)}
+                  disabled={disabled}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    updateTierAppearance({ catalyzeForAppearances: checked });
+                    if (checked && onCatalystChange && !catalyst.enabled) {
+                      updateCatalyst({
+                        enabled: true,
+                        maxCharges:
+                          catalyst.maxCharges > 0
+                            ? catalyst.maxCharges
+                            : Math.max(1, availableCatalystCharges),
+                      });
+                    }
+                  }}
+                />
+                <span>
+                  Also catalyze eligible armor pieces for tier appearances (secondary to 4-piece bonus)
+                </span>
+              </label>
+              <p className="small-muted" style={{ marginTop: 0, marginBottom: 10 }}>
+                Completes your 4-piece tier set bonus first, then spends any leftover Matrix Catalyst
+                charges on uncatalyzed armor pieces (all 9 armor slots, Veteran+) on your selected
+                track(s), prioritizing maxed 6/6 pieces.
+              </p>
+            </>
+          )}
+        </div>
+      )}
 
       {onCatalystChange && (
         <div style={{ marginTop: 14 }}>

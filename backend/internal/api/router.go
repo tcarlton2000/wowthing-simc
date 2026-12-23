@@ -386,13 +386,14 @@ func (s *Server) handlePrepareCharacter(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Character           wowthing.CharacterProfile `json:"character"`
-		Mode                upgrades.Mode             `json:"mode"`
-		Settings            simc.SimSettings          `json:"settings"`
-		Catalyst            upgrades.CatalystOptions  `json:"catalyst"`
-		ExcludedInstanceIDs []string                  `json:"excludedInstanceIds"`
-		PinnedBySlot        map[int]string            `json:"pinnedBySlot"`
-		MaxCombinations     int                       `json:"maxCombinations"`
+		Character           wowthing.CharacterProfile      `json:"character"`
+		Mode                upgrades.Mode                  `json:"mode"`
+		Settings            simc.SimSettings               `json:"settings"`
+		Catalyst            upgrades.CatalystOptions       `json:"catalyst"`
+		TierAppearance      upgrades.TierAppearanceOptions `json:"tierAppearance"`
+		ExcludedInstanceIDs []string                       `json:"excludedInstanceIds"`
+		PinnedBySlot        map[int]string                 `json:"pinnedBySlot"`
+		MaxCombinations     int                            `json:"maxCombinations"`
 	}
 	if !decodeJSONOrWriteError(w, r, &req, 4<<20) {
 		return
@@ -468,6 +469,7 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	catalystOpts := req.Catalyst.Sanitize()
+	tierAppOpts := req.TierAppearance.Sanitize()
 
 	s.wg.Add(1)
 	go s.executeSimJob(jobCtx, jobID, req.Character, settings, simc.OptimizeOptions{
@@ -476,6 +478,7 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 		ExcludedInstanceIDs: excluded,
 		PinnedBySlot:        req.PinnedBySlot,
 		Catalyst:            catalystOpts,
+		TierAppearance:      tierAppOpts,
 	})
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})

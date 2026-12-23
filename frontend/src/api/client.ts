@@ -8,6 +8,7 @@ import type {
   SimJobDetailResponse,
   SimJobListResponse,
   SimSettings,
+  TierAppearanceOptions,
   UpgradeMode,
   UserCharactersResponse,
 } from '../types/api';
@@ -84,6 +85,7 @@ export const api = {
     mode: UpgradeMode;
     settings: SimSettings;
     catalyst?: CatalystOptions;
+    tierAppearance?: TierAppearanceOptions;
     excludedInstanceIds?: string[];
     pinnedBySlot?: Record<number, string>;
     maxCombinations?: number;

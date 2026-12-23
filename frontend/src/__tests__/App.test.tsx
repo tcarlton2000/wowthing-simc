@@ -1079,6 +1079,119 @@ describe('Batch 3 UX & accessibility regressions', () => {
     );
     expect(screen.getByRole('button', { name: /Find Best Gear Locally/i })).toBeEnabled();
   });
+
+  it('shows Tier Appearance Currency Priority only in all-currency mode and defaults to Hero track', () => {
+    const onTierAppearanceChange = vi.fn();
+    const onCatalystChange = vi.fn();
+    const baseSettings = {
+      engine: 'simc' as const,
+      contentType: 'Raid' as const,
+      fightStyle: 'Patchwerk',
+      targets: 1,
+      durationSec: 300,
+      targetError: 0.2,
+      iterations: 0,
+      bloodlust: true,
+      arcaneIntellect: true,
+      battleShout: true,
+      fortitude: true,
+      markOfTheWild: true,
+      chaosBrand: true,
+      mysticTouch: true,
+      skyfury: true,
+      huntersMark: true,
+      bleeding: true,
+      flask: '',
+      food: '',
+      augmentRune: false,
+      potion: '',
+    };
+
+    const { rerender } = render(
+      <SimConfigurator
+        characterRole="spell"
+        characterClassId={12}
+        mode="existing"
+        settings={baseSettings}
+        tierAppearance={{ enabled: false, tracks: ['Hero'] }}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        onTierAppearanceChange={onTierAppearanceChange}
+        onRunSim={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.queryByLabelText(/Prioritize tier-appearance armor pieces for crest spending/i)
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <SimConfigurator
+        characterRole="spell"
+        characterClassId={12}
+        mode="all-currency"
+        settings={baseSettings}
+        tierAppearance={{ enabled: false, tracks: ['Hero'] }}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        onTierAppearanceChange={onTierAppearanceChange}
+        onRunSim={vi.fn()}
+      />
+    );
+
+    const toggle = screen.getByLabelText(/Prioritize tier-appearance armor pieces for crest spending/i);
+    fireEvent.click(toggle);
+    expect(onTierAppearanceChange).toHaveBeenCalledWith({ enabled: true, tracks: ['Hero'] });
+
+    rerender(
+      <SimConfigurator
+        characterRole="spell"
+        characterClassId={12}
+        mode="all-currency"
+        settings={baseSettings}
+        catalyst={{ enabled: false, minTrack: 'Hero', maxCharges: 0, allowedSlots: [1, 3, 5, 10, 7] }}
+        availableCatalystCharges={3}
+        tierAppearance={{ enabled: true, tracks: ['Hero'], catalyzeForAppearances: false }}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        onCatalystChange={onCatalystChange}
+        onTierAppearanceChange={onTierAppearanceChange}
+        onRunSim={vi.fn()}
+      />
+    );
+
+    const heroCheckbox = screen.getByLabelText('Hero') as HTMLInputElement;
+    const championCheckbox = screen.getByLabelText('Champion') as HTMLInputElement;
+    expect(heroCheckbox.checked).toBe(true);
+    expect(heroCheckbox.disabled).toBe(true); // Cannot uncheck last remaining track.
+    expect(championCheckbox.checked).toBe(false);
+
+    fireEvent.click(championCheckbox);
+    expect(onTierAppearanceChange).toHaveBeenCalledWith({
+      enabled: true,
+      tracks: ['Champion', 'Hero'],
+      catalyzeForAppearances: false,
+    });
+
+    const catAppearanceToggle = screen.getByLabelText(
+      /Also catalyze eligible armor pieces for tier appearances/i
+    );
+    fireEvent.click(catAppearanceToggle);
+    expect(onTierAppearanceChange).toHaveBeenCalledWith({
+      enabled: true,
+      tracks: ['Hero'],
+      catalyzeForAppearances: true,
+    });
+    expect(onCatalystChange).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, maxCharges: 3 })
+    );
+  });
 });
 
 

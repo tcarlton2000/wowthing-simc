@@ -27,14 +27,15 @@ type CatalystOptions struct {
 
 // CatalystStep records a single Matrix Catalyst conversion in a winning loadout plan.
 type CatalystStep struct {
-	InstanceID   string `json:"instanceId"`
-	SlotName     string `json:"slotName"`
-	FromItemID   int    `json:"fromItemId"`
-	FromItemName string `json:"fromItemName"`
-	ToItemID     int    `json:"toItemId"`
-	ToItemName   string `json:"toItemName"`
-	TrackName    string `json:"trackName"`
-	ItemLevel    int    `json:"itemLevel"`
+	InstanceID    string `json:"instanceId"`
+	SlotName      string `json:"slotName"`
+	FromItemID    int    `json:"fromItemId"`
+	FromItemName  string `json:"fromItemName"`
+	ToItemID      int    `json:"toItemId"`
+	ToItemName    string `json:"toItemName"`
+	TrackName     string `json:"trackName"`
+	ItemLevel     int    `json:"itemLevel"`
+	ForAppearance bool   `json:"forAppearance,omitempty"`
 }
 
 // TierItemDef identifies a Midnight Season 2 class tier set piece.
@@ -150,22 +151,90 @@ var midnightS2TierItems = []TierItemDef{
 	{13, wowthing.SlotLegs, 271500, 2058, "Earthen Pillars of Calamity"},
 }
 
+// midnightS2NonSetCatalystItems contains all 52 Midnight Season 2 (Patch 12.1, ItemConversion 13)
+// non-set Matrix Catalyst armor pieces (Back, Wrist, Waist, Feet) across all 13 classes.
+// These do not contribute to 2pc/4pc set bonuses, but unlock the matching class tier transmog appearances.
+var midnightS2NonSetCatalystItems = []TierItemDef{
+	{1, wowthing.SlotBack, 271451, 0, "Cloak of the Jade Warlord"},
+	{1, wowthing.SlotWrist, 271452, 0, "Bracers of the Jade Warlord"},
+	{1, wowthing.SlotWaist, 271453, 0, "Greatbelt of the Jade Warlord"},
+	{1, wowthing.SlotFeet, 271458, 0, "Vicious Kickers of the Jade Warlord"},
+	{2, wowthing.SlotBack, 271460, 0, "Cloak of the Consecrated Flame"},
+	{2, wowthing.SlotWrist, 271461, 0, "Bracers of the Consecrated Flame"},
+	{2, wowthing.SlotWaist, 271462, 0, "Waistguard of the Consecrated Flame"},
+	{2, wowthing.SlotFeet, 271467, 0, "Greatboots of the Consecrated Flame"},
+	{3, wowthing.SlotBack, 271487, 0, "Shroud of the Skulking Viper"},
+	{3, wowthing.SlotWrist, 271488, 0, "Skulking Viper's Hardened Wristscales"},
+	{3, wowthing.SlotWaist, 271489, 0, "Prized Fangs of the Skulking Viper"},
+	{3, wowthing.SlotFeet, 271494, 0, "Skulking Viper's Tracks"},
+	{4, wowthing.SlotBack, 271505, 0, "Chosen Bloodslayer's Cloak"},
+	{4, wowthing.SlotWrist, 271506, 0, "Chosen Bloodslayer's Wristguards"},
+	{4, wowthing.SlotWaist, 271507, 0, "Chosen Bloodslayer's Trophy Belt"},
+	{4, wowthing.SlotFeet, 271512, 0, "Chosen Bloodslayer's Boots"},
+	{5, wowthing.SlotBack, 271550, 0, "Drape of the Cosmic Penitent"},
+	{5, wowthing.SlotWrist, 271551, 0, "Bandings of the Cosmic Penitent"},
+	{5, wowthing.SlotWaist, 271552, 0, "Cosmic Penitent's Orbiting Cinch"},
+	{5, wowthing.SlotFeet, 271557, 0, "Trail of the Cosmic Penitent"},
+	{6, wowthing.SlotBack, 271469, 0, "Baleful Grave-Knight's Greatcloak"},
+	{6, wowthing.SlotWrist, 271470, 0, "Baleful Grave-Knight's Vambraces"},
+	{6, wowthing.SlotWaist, 271471, 0, "Baleful Grave-Knight's Girdle"},
+	{6, wowthing.SlotFeet, 271476, 0, "Baleful Grave-Knight's Sabatons"},
+	{7, wowthing.SlotBack, 271478, 0, "Ritual Drape of the Ophidian Oracle"},
+	{7, wowthing.SlotWrist, 271479, 0, "Wristbands of the Ophidian Oracle"},
+	{7, wowthing.SlotWaist, 271480, 0, "Venomous Belt of the Ophidian Oracle"},
+	{7, wowthing.SlotFeet, 271485, 0, "Scaled Shoes of the Ophidian Oracle"},
+	{8, wowthing.SlotBack, 271559, 0, "Spellcloak of the Primal Leywarden"},
+	{8, wowthing.SlotWrist, 271560, 0, "Cuffs of the Primal Leywarden"},
+	{8, wowthing.SlotWaist, 271561, 0, "Primal Leywarden's Bejeweled Buckle"},
+	{8, wowthing.SlotFeet, 271566, 0, "Battleboots of the Primal Leywarden"},
+	{9, wowthing.SlotBack, 271541, 0, "Chaincloak of the Damned Necrolyte"},
+	{9, wowthing.SlotWrist, 271542, 0, "Damned Necrolyte's Shackles"},
+	{9, wowthing.SlotWaist, 271543, 0, "Damned Necrolyte's Clanging Cinch"},
+	{9, wowthing.SlotFeet, 271548, 0, "Soles of the Damned Necrolyte"},
+	{10, wowthing.SlotBack, 271514, 0, "Cape of the Monkey King"},
+	{10, wowthing.SlotWrist, 271515, 0, "Wristguards of the Monkey King"},
+	{10, wowthing.SlotWaist, 271516, 0, "Agile Cord of the Monkey King"},
+	{10, wowthing.SlotFeet, 271521, 0, "Shinguards of the Monkey King"},
+	{11, wowthing.SlotBack, 271523, 0, "Enigmatic Dreamwatcher's Cloak"},
+	{11, wowthing.SlotWrist, 271524, 0, "Enigmatic Dreamwatcher's Wraps"},
+	{11, wowthing.SlotWaist, 271525, 0, "Enigmatic Dreamwatcher's Sigiled Cincture"},
+	{11, wowthing.SlotFeet, 271530, 0, "Enigmatic Dreamwatcher's Sandals"},
+	{12, wowthing.SlotBack, 271532, 0, "Abyssal Doomhound's Ornate Drape"},
+	{12, wowthing.SlotWrist, 271533, 0, "Abyssal Doomhound's Wristguards"},
+	{12, wowthing.SlotWaist, 271534, 0, "Abyssal Doomhound's Jeweled Cinch"},
+	{12, wowthing.SlotFeet, 271539, 0, "Abyssal Doomhound's Footpads"},
+	{13, wowthing.SlotBack, 271496, 0, "Fearsome Greatcloak of Calamity"},
+	{13, wowthing.SlotWrist, 271497, 0, "Calamitous Echo's Scalebands"},
+	{13, wowthing.SlotWaist, 271498, 0, "Calamitous Echo's Scarred Girdle"},
+	{13, wowthing.SlotFeet, 271503, 0, "Calamitous Echo's Volcanic Stompers"},
+}
+
 type classSlotKey struct {
 	classID int
 	slot    int
 }
 
 var (
-	tierItemByClassSlot map[classSlotKey]TierItemDef
-	tierItemByID        map[int]TierItemDef
+	tierItemByClassSlot       map[classSlotKey]TierItemDef
+	tierItemByID              map[int]TierItemDef
+	catalystItemByClassSlot   map[classSlotKey]TierItemDef
+	catalystItemByID          map[int]TierItemDef
 )
 
 func init() {
 	tierItemByClassSlot = make(map[classSlotKey]TierItemDef, len(midnightS2TierItems))
 	tierItemByID = make(map[int]TierItemDef, len(midnightS2TierItems))
+	catalystItemByClassSlot = make(map[classSlotKey]TierItemDef, len(midnightS2TierItems)+len(midnightS2NonSetCatalystItems))
+	catalystItemByID = make(map[int]TierItemDef, len(midnightS2TierItems)+len(midnightS2NonSetCatalystItems))
 	for _, t := range midnightS2TierItems {
 		tierItemByClassSlot[classSlotKey{t.ClassID, t.Slot}] = t
 		tierItemByID[t.ItemID] = t
+		catalystItemByClassSlot[classSlotKey{t.ClassID, t.Slot}] = t
+		catalystItemByID[t.ItemID] = t
+	}
+	for _, t := range midnightS2NonSetCatalystItems {
+		catalystItemByClassSlot[classSlotKey{t.ClassID, t.Slot}] = t
+		catalystItemByID[t.ItemID] = t
 	}
 }
 
@@ -203,9 +272,23 @@ func IsTierSetItem(itemID int) bool {
 	return ok
 }
 
+// IsCatalystResultItem reports whether itemID is any Midnight Season 2 Matrix Catalyst result item
+// (either one of the 65 class tier set pieces or one of the 52 matching non-set armor pieces).
+func IsCatalystResultItem(itemID int) bool {
+	_, ok := catalystItemByID[itemID]
+	return ok
+}
+
 // TierItemForClassAndSlot looks up the Midnight Season 2 tier piece for a WoW class ID and InventorySlot.
 func TierItemForClassAndSlot(classID, slot int) (TierItemDef, bool) {
 	def, ok := tierItemByClassSlot[classSlotKey{classID, slot}]
+	return def, ok
+}
+
+// CatalystItemForClassAndSlot looks up the Midnight Season 2 Matrix Catalyst output item for any
+// of the 9 tier-appearance armor slots (Head, Shoulders, Back, Chest, Wrist, Hands, Waist, Legs, Feet).
+func CatalystItemForClassAndSlot(classID, slot int) (TierItemDef, bool) {
+	def, ok := catalystItemByClassSlot[classSlotKey{classID, slot}]
 	return def, ok
 }
 

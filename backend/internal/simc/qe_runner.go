@@ -110,29 +110,6 @@ func (r *Runner) runQEOptimization(
 		return nil, fmt.Errorf("QE Live healing engine is not available: %w", err)
 	}
 
-	notify("enumerating legal healing loadouts", 15, 0)
-	gen := GenerateLegalLoadouts(char, rules, opts)
-	if len(gen.Candidates) == 0 {
-		return nil, fmt.Errorf("no legal gear loadouts could be constructed for %s", char.Name)
-	}
-
-	totalCombos := len(gen.Candidates)
-	notify(fmt.Sprintf("evaluating %d healing loadouts with QE Live (%s)", totalCombos, settings.ContentType), 45, totalCombos)
-
-	baselineSlots := make(map[int]upgrades.UpgradedItem, len(char.EquippedItems))
-	for slot, it := range char.EquippedItems {
-		rank := 0
-		if it.Upgrade != nil {
-			rank = it.Upgrade.CurrentRank
-		}
-		baselineSlots[slot] = upgrades.UpgradedItem{
-			BaseItem:       it,
-			TargetRank:     rank,
-			TargetItemLvl:  it.ItemLevel,
-			TargetBonusIDs: append([]int(nil), it.BonusIDs...),
-		}
-	}
-
 	heroTreeName := ""
 	for _, sp := range char.AvailableSpecs {
 		if sp.SpecID == char.ActiveSpecID && sp.HeroTreeName != "" {
@@ -140,6 +117,72 @@ func (r *Runner) runQEOptimization(
 			break
 		}
 	}
+
+	buildBaselineSlots := func(c wowthing.CharacterProfile) map[int]upgrades.UpgradedItem {
+		slots := make(map[int]upgrades.UpgradedItem, len(c.EquippedItems))
+		for slot, it := range c.EquippedItems {
+			rank := 0
+			if it.Upgrade != nil {
+				rank = it.Upgrade.CurrentRank
+			}
+			slots[slot] = upgrades.UpgradedItem{
+				BaseItem:       it,
+				TargetRank:     rank,
+				TargetItemLvl:  it.ItemLevel,
+				TargetBonusIDs: append([]int(nil), it.BonusIDs...),
+			}
+		}
+		return slots
+	}
+
+	// Stage 0 per-slot HPS screening when search space is large so QE Live gets real per-item
+	// secondary stat, trinket, and tier weights before cross-slot beam pruning.
+	var variantHPS map[string]float64
+	estSpace := EstimateRawSearchSpace(char, rules, opts)
+	if estSpace > 120 {
+		stage0Char := Stage0ReferenceCharacter(char, rules, opts)
+		screenCands, candToVariant := BuildSingleSlotScreenCandidates(stage0Char, rules, opts)
+		if len(screenCands) > 0 {
+			notify(fmt.Sprintf("stage 0 per-slot healing screening (%d variants)", len(screenCands)), 12, estSpace)
+			screenPayload := qeRunnerRequest{
+				CharacterName: stage0Char.Name,
+				SpecID:        stage0Char.ActiveSpecID,
+				SpecName:      stage0Char.SpecName,
+				HeroTreeName:  heroTreeName,
+				Race:          stage0Char.RaceName,
+				Region:        strings.ToUpper(stage0Char.Region),
+				Realm:         stage0Char.RealmName,
+				ContentType:   settings.ContentType,
+				Baseline:      formatLoadoutLines(buildBaselineSlots(stage0Char)),
+				Candidates:    make([]qeCandidatePayload, 0, len(screenCands)),
+			}
+			for _, sc := range screenCands {
+				screenPayload.Candidates = append(screenPayload.Candidates, qeCandidatePayload{
+					ID:    sc.ID,
+					Lines: formatLoadoutLines(sc.Slots),
+				})
+			}
+			if screenResp, err := r.execQERunner(ctx, screenPayload); err == nil && screenResp.BaselineScore > 0 {
+				variantHPS = make(map[string]float64, len(candToVariant))
+				for cid, vk := range candToVariant {
+					if score, ok := screenResp.CandidateScores[cid]; ok && score > 0 {
+						variantHPS[vk] = score - screenResp.BaselineScore
+					}
+				}
+			}
+		}
+	}
+
+	notify("enumerating legal healing loadouts", 25, 0)
+	gen := GenerateLegalLoadoutsWithScores(char, rules, opts, variantHPS)
+	if len(gen.Candidates) == 0 {
+		return nil, fmt.Errorf("no legal gear loadouts could be constructed for %s", char.Name)
+	}
+
+	totalCombos := len(gen.Candidates)
+	notify(fmt.Sprintf("evaluating %d healing loadouts with QE Live (%s)", totalCombos, settings.ContentType), 45, totalCombos)
+
+	baselineSlots := buildBaselineSlots(char)
 
 	payload := qeRunnerRequest{
 		CharacterName: char.Name,
@@ -230,6 +273,13 @@ func (r *Runner) runQEOptimization(
 	winnerSlots := slotsByID[topN[0].CandidateID]
 	if winnerSlots == nil {
 		winnerSlots = baselineSlots
+	}
+	if updatedSlots, updatedBudget, changed := upgrades.ApplyAppearanceCatalyst(char, winnerSlots, opts.Mode, rules, opts.Catalyst, opts.TierAppearance); changed {
+		winnerSlots = updatedSlots
+		topN[0].Budget = updatedBudget
+		topN[0].Swaps = computeSwaps(char.EquippedItems, winnerSlots)
+		ranked[0].Budget = updatedBudget
+		ranked[0].Swaps = topN[0].Swaps
 	}
 	altLoadouts := make([]map[int]upgrades.UpgradedItem, 0, len(topN)-1)
 	for _, rc := range topN[1:] {

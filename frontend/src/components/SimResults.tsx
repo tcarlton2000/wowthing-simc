@@ -447,6 +447,9 @@ export function SimResults({
                         <td>{cs.fromItemName}</td>
                         <td>
                           <strong>{cs.toItemName}</strong>
+                          {cs.forAppearance && (
+                            <div className="small-muted">Tier appearance (after 4-piece)</div>
+                          )}
                         </td>
                         <td>{cs.trackName || '—'}</td>
                         <td>{cs.itemLevel}</td>

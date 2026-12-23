@@ -13,6 +13,7 @@ import type {
   SeasonRules,
   SimJob,
   SimSettings,
+  TierAppearanceOptions,
   UpgradeMode,
   UserCharactersResponse,
 } from './types/api';
@@ -22,6 +23,12 @@ const DEFAULT_CATALYST: CatalystOptions = {
   minTrack: 'Hero',
   maxCharges: 0,
   allowedSlots: [1, 3, 5, 10, 7],
+};
+
+const DEFAULT_TIER_APPEARANCE: TierAppearanceOptions = {
+  enabled: false,
+  tracks: ['Hero'],
+  catalyzeForAppearances: false,
 };
 
 const DEFAULT_SETTINGS: SimSettings = {
@@ -71,6 +78,8 @@ export function App() {
   const [upgradeMode, setUpgradeMode] = useState<UpgradeMode>('existing');
   const [simSettings, setSimSettings] = useState<SimSettings>(DEFAULT_SETTINGS);
   const [catalystOptions, setCatalystOptions] = useState<CatalystOptions>(DEFAULT_CATALYST);
+  const [tierAppearanceOptions, setTierAppearanceOptions] =
+    useState<TierAppearanceOptions>(DEFAULT_TIER_APPEARANCE);
   const [availableCatalystCharges, setAvailableCatalystCharges] = useState<number>(0);
 
   const [submittingSim, setSubmittingSim] = useState(false);
@@ -372,6 +381,7 @@ export function App() {
         mode: upgradeMode,
         settings: simSettings,
         catalyst: catalystOptions,
+        tierAppearance: tierAppearanceOptions,
         excludedInstanceIds: Array.from(excludedIds),
       });
       setActiveJob(job);
@@ -544,6 +554,7 @@ export function App() {
                 mode={upgradeMode}
                 settings={simSettings}
                 catalyst={catalystOptions}
+                tierAppearance={tierAppearanceOptions}
                 availableCatalystCharges={availableCatalystCharges}
                 simcAvailable={Boolean(health?.simcOk)}
                 qeAvailable={Boolean(health?.qeOk)}
@@ -554,6 +565,7 @@ export function App() {
                 onModeChange={setUpgradeMode}
                 onSettingsChange={setSimSettings}
                 onCatalystChange={setCatalystOptions}
+                onTierAppearanceChange={setTierAppearanceOptions}
                 onRunSim={handleRunSim}
               />
             </div>

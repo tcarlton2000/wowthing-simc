@@ -1,6 +1,7 @@
 package upgrades
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
@@ -868,6 +869,212 @@ func TestTryTwoHandBootstrapPair_ProtWarriorHero2HSavesHalfHeroCrests(t *testing
 	bMH2, bOH2, ok2 := TryTwoHandBootstrapPair(protChamp, mh308, oh308, ModeAllCurrency, rules, hw)
 	if !ok2 || bMH2.CrestCost != 0 || bOH2.CrestCost != 0 || bMH2.BootstrapSteps[0].CrestCurrency != 3444 || bMH2.BootstrapSteps[0].CrestCost != 20 {
 		t.Fatalf("expected Champion 2H (20 Champ crests) to unlock Hero 308 on both 1H and Shield, got ok=%v mh=%+v oh=%+v", ok2, bMH2, bOH2)
+	}
+}
+
+func TestTierAppearanceOptionsAndPlan(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12841, 12842, 12843, 12844, 12845, 12846}
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+	mythBonuses := []int{12849, 12850, 12851, 12852, 12853, 12854}
+
+	// Sanitize defaults to ["Hero"] and orders/deduplicates tracks canonically.
+	defOpts := (TierAppearanceOptions{Enabled: true}).Sanitize()
+	if len(defOpts.Tracks) != 1 || defOpts.Tracks[0] != "Hero" {
+		t.Fatalf("expected default track [Hero], got %+v", defOpts.Tracks)
+	}
+	multiOpts := (TierAppearanceOptions{Enabled: true, Tracks: []string{"myth", "hero", "CHAMPION", "hero", "bogus"}}).Sanitize()
+	if len(multiOpts.Tracks) != 3 || multiOpts.Tracks[0] != "Champion" || multiOpts.Tracks[1] != "Hero" || multiOpts.Tracks[2] != "Myth" {
+		t.Fatalf("expected canonical [Champion Hero Myth], got %+v", multiOpts.Tracks)
+	}
+
+	makeArmor := func(slot, inv, trackID int, trackName string, bonuses []int, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    "eq-" + trackName + "-" + string(rune('a'+slot)),
+			Source:        "equipped",
+			Slot:          slot,
+			ItemID:        270000 + slot,
+			Name:          trackName + " Piece",
+			ItemLevel:     ilvl,
+			InventoryType: inv,
+			ClassID:       4,
+			SubclassID:    2,
+			BonusIDs:      []int{bonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       trackID,
+				TrackName:     trackName,
+				CurrentRank:   rank,
+				MaxRank:       6,
+				BonusID:       bonuses[rank-1],
+				TrackBonusIDs: bonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	slotToInv := map[int]int{
+		wowthing.SlotHead:      wowthing.InvHead,
+		wowthing.SlotShoulders: wowthing.InvShoulders,
+		wowthing.SlotBack:      wowthing.InvBack,
+		wowthing.SlotChest:     wowthing.InvChest,
+		wowthing.SlotWrist:     wowthing.InvWrist,
+		wowthing.SlotHands:     wowthing.InvHands,
+		wowthing.SlotWaist:     wowthing.InvWaist,
+		wowthing.SlotLegs:      wowthing.InvLegs,
+		wowthing.SlotFeet:      wowthing.InvFeet,
+	}
+
+	// Build a character with 7 Hero 6/6 slots, 1 Myth 1/6 slot (Belt), and 1 Champion 6/6 slot (Feet).
+	char := wowthing.CharacterProfile{
+		ClassID:       12,
+		EquippedItems: make(map[int]wowthing.GearItem),
+	}
+	for slot, inv := range slotToInv {
+		switch slot {
+		case wowthing.SlotWaist:
+			char.EquippedItems[slot] = makeArmor(slot, inv, 978, "Myth", mythBonuses, 1, 318)
+		case wowthing.SlotFeet:
+			char.EquippedItems[slot] = makeArmor(slot, inv, 973, "Champion", champBonuses, 6, 308)
+		default:
+			char.EquippedItems[slot] = makeArmor(slot, inv, 974, "Hero", heroBonuses, 6, 321)
+		}
+	}
+	// Crafted Hero-ilvl item and Hero weapon must NEVER be treated as tier-appearance targets.
+	craftedWrist := makeArmor(wowthing.SlotWrist, wowthing.InvWrist, 974, "Hero", heroBonuses, 1, 305)
+	craftedWrist.CraftedQuality = 5
+	heroWeapon := makeArmor(wowthing.SlotMainHand, wowthing.InvOneHand, 974, "Hero", heroBonuses, 1, 305)
+	heroWeapon.ClassID = 2
+
+	hw := ResolveSlotHighWater(char)
+	plan := BuildTierAppearancePlan(char, ModeAllCurrency, rules, hw, nil, TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}}, nil)
+	if !plan.Active || plan.CanEverSatisfyAll || !plan.UnsatisfiedSlots[wowthing.SlotFeet] || len(plan.UnsatisfiedSlots) != 1 {
+		t.Fatalf("expected only Feet unsatisfied and CanEverSatisfyAll=false (no Hero/Myth Feet owned), got %+v", plan)
+	}
+	if !plan.SlotSatisfiedBase[wowthing.SlotWaist] {
+		t.Fatalf("expected Myth 1/6 Belt to satisfy Hero tier appearance requirement")
+	}
+	if plan.IsTargetItem(craftedWrist, rules) {
+		t.Fatalf("expected crafted armor not to be a tier-appearance target")
+	}
+	if plan.IsTargetItem(heroWeapon, rules) {
+		t.Fatalf("expected weapon not to be a tier-appearance target")
+	}
+
+	// Give the character a Hero 4/6 Feet -> now all 9 armor slots can reach Hero 6/6!
+	char.EquippedItems[wowthing.SlotFeet] = makeArmor(wowthing.SlotFeet, wowthing.InvFeet, 974, "Hero", heroBonuses, 4, 315)
+	hw2 := ResolveSlotHighWater(char)
+	plan2 := BuildTierAppearancePlan(char, ModeAllCurrency, rules, hw2, nil, TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}}, nil)
+	if !plan2.Active || !plan2.CanEverSatisfyAll || !plan2.UnsatisfiedSlots[wowthing.SlotFeet] || len(plan2.UnsatisfiedSlots) != 1 {
+		t.Fatalf("expected CanEverSatisfyAll=true with only Feet unsatisfied, got %+v", plan2)
+	}
+	if !plan2.IsTargetItem(char.EquippedItems[wowthing.SlotFeet], rules) {
+		t.Fatalf("expected Hero 4/6 Feet to be a tier-appearance target")
+	}
+
+	// Non-all-currency mode disables the plan automatically.
+	goldPlan := BuildTierAppearancePlan(char, ModeGoldOnly, rules, hw2, nil, TierAppearanceOptions{Enabled: true}, nil)
+	if goldPlan.Active {
+		t.Fatalf("expected TierAppearancePlan inactive outside ModeAllCurrency")
+	}
+
+	// Verify all 13 classes x 9 armor slots (117 items) resolve cleanly in CatalystItemForClassAndSlot,
+	// while IsTierSetItem stays strictly scoped to the 5 set-bonus slots.
+	for classID := 1; classID <= 13; classID++ {
+		for _, slot := range TierAppearanceSlots {
+			def, ok := CatalystItemForClassAndSlot(classID, slot)
+			if !ok || def.ItemID <= 0 || !IsCatalystResultItem(def.ItemID) {
+				t.Fatalf("missing Catalyst appearance item for class=%d slot=%d", classID, slot)
+			}
+			if IsTierSlot(slot) && !IsTierSetItem(def.ItemID) {
+				t.Fatalf("expected tier slot %d item %d to be IsTierSetItem", slot, def.ItemID)
+			}
+			if !IsTierSlot(slot) && IsTierSetItem(def.ItemID) {
+				t.Fatalf("expected non-set slot %d item %d NOT to count toward IsTierSetItem", slot, def.ItemID)
+			}
+		}
+	}
+
+	// ApplyAppearanceCatalyst must be strictly secondary to 4-piece class tier bonus.
+	druidChar := wowthing.CharacterProfile{
+		ClassID: 11, // Druid
+		Gold:    5000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			CatalystCurrencyID: {CurrencyID: CatalystCurrencyID, Quantity: 4},
+		},
+	}
+	makeUp := func(slot, inv, itemID int, name string, rank, ilvl int, catalyzed bool, catID int, catName string) UpgradedItem {
+		return UpgradedItem{
+			BaseItem: wowthing.GearItem{
+				InstanceID: fmt.Sprintf("u-%d", slot), Source: "equipped", Slot: slot,
+				ItemID: itemID, Name: name, ItemLevel: 305, InventoryType: inv,
+				ClassID: 4, SubclassID: 2, BonusIDs: []int{heroBonuses[0]},
+				Upgrade: &wowthing.UpgradeInfo{
+					TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+					BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+				},
+			},
+			TargetRank:        rank,
+			TargetItemLvl:     ilvl,
+			TargetBonusIDs:    []int{heroBonuses[rank-1]},
+			Catalyzed:         catalyzed,
+			CatalyzedItemID:   catID,
+			CatalyzedItemName: catName,
+		}
+	}
+
+	catOpts := CatalystOptions{Enabled: true, MinTrack: "Hero", MaxCharges: 4}
+	appOpts := TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}, CatalyzeForAppearances: true}
+
+	// Only 2-piece active -> must NOT spend charges on Back/Wrist/Waist/Feet.
+	loadout2pc := map[int]UpgradedItem{
+		wowthing.SlotHead:  makeUp(wowthing.SlotHead, wowthing.InvHead, 271528, "Druid Head", 6, 321, false, 0, ""),
+		wowthing.SlotHands: makeUp(wowthing.SlotHands, wowthing.InvHands, 271529, "Druid Hands", 6, 321, false, 0, ""),
+		wowthing.SlotBack:  makeUp(wowthing.SlotBack, wowthing.InvBack, 275525, "Prey Cloak", 6, 321, false, 0, ""),
+		wowthing.SlotWrist: makeUp(wowthing.SlotWrist, wowthing.InvWrist, 275512, "Prey Wrists", 6, 321, false, 0, ""),
+	}
+	if _, _, changed := ApplyAppearanceCatalyst(druidChar, loadout2pc, ModeAllCurrency, rules, catOpts, appOpts); changed {
+		t.Fatalf("expected ApplyAppearanceCatalyst to skip when loadout has < 4pc tier bonus")
+	}
+
+	// 4-piece active (2 dropped + 2 catalyzed = 2 charges left): should convert maxed 6/6 Back + Wrist first
+	// (ahead of 4/6 Waist) and skip already-catalyzed Feet (271530).
+	loadout4pc := map[int]UpgradedItem{
+		wowthing.SlotHead:      makeUp(wowthing.SlotHead, wowthing.InvHead, 271528, "Druid Head", 6, 321, false, 0, ""),
+		wowthing.SlotHands:     makeUp(wowthing.SlotHands, wowthing.InvHands, 271529, "Druid Hands", 6, 321, false, 0, ""),
+		wowthing.SlotShoulders: makeUp(wowthing.SlotShoulders, wowthing.InvShoulders, 272244, "Mist Shoulders", 6, 321, true, 271526, "Enigmatic Dreamwatcher's Plumage"),
+		wowthing.SlotChest:     makeUp(wowthing.SlotChest, wowthing.InvChest, 275516, "Prey Chest", 6, 321, true, 271531, "Enigmatic Dreamwatcher's Lunar Raiment"),
+		wowthing.SlotBack:      makeUp(wowthing.SlotBack, wowthing.InvBack, 275525, "Prey Cloak", 6, 321, false, 0, ""),
+		wowthing.SlotWrist:     makeUp(wowthing.SlotWrist, wowthing.InvWrist, 275512, "Prey Wrists", 6, 321, false, 0, ""),
+		wowthing.SlotWaist:     makeUp(wowthing.SlotWaist, wowthing.InvWaist, 272245, "Mist Belt", 4, 315, false, 0, ""),
+		wowthing.SlotFeet:      makeUp(wowthing.SlotFeet, wowthing.InvFeet, 271530, "Enigmatic Dreamwatcher's Sandals", 6, 321, false, 0, ""),
+	}
+	updated, budget, changed := ApplyAppearanceCatalyst(druidChar, loadout4pc, ModeAllCurrency, rules, catOpts, appOpts)
+	if !changed {
+		t.Fatalf("expected ApplyAppearanceCatalyst to spend remaining 2 charges after 4pc is complete")
+	}
+	if budget.CatalystChargesSpent != 4 {
+		t.Fatalf("expected 4 total Catalyst charges spent (2 for 4pc + 2 for appearances), got %d", budget.CatalystChargesSpent)
+	}
+	if !updated[wowthing.SlotBack].Catalyzed || updated[wowthing.SlotBack].EffectiveItemID() != 271523 {
+		t.Fatalf("expected Back catalyzed into Druid Cloak 271523, got %+v", updated[wowthing.SlotBack])
+	}
+	if !updated[wowthing.SlotWrist].Catalyzed || updated[wowthing.SlotWrist].EffectiveItemID() != 271524 {
+		t.Fatalf("expected Wrist catalyzed into Druid Wraps 271524, got %+v", updated[wowthing.SlotWrist])
+	}
+	if updated[wowthing.SlotWaist].Catalyzed {
+		t.Fatalf("expected 4/6 Waist left uncatalyzed after 2 leftover charges went to 6/6 Back & Wrist")
+	}
+	if updated[wowthing.SlotFeet].Catalyzed {
+		t.Fatalf("expected already-catalyzed Feet (271530) not to be catalyzed again")
+	}
+	appStepCount := 0
+	for _, cs := range budget.CatalystSteps {
+		if cs.ForAppearance {
+			appStepCount++
+		}
+	}
+	if appStepCount != 2 {
+		t.Fatalf("expected exactly 2 CatalystSteps tagged ForAppearance=true, got %d (%+v)", appStepCount, budget.CatalystSteps)
 	}
 }
 

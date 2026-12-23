@@ -19,11 +19,38 @@ type CandidateLoadout struct {
 
 // OptimizeOptions controls candidate generation and pruning bounds.
 type OptimizeOptions struct {
-	Mode                upgrades.Mode            `json:"mode"`
-	MaxCombinations     int                      `json:"maxCombinations"`
-	ExcludedInstanceIDs map[string]bool          `json:"excludedInstanceIds,omitempty"`
-	PinnedBySlot        map[int]string           `json:"pinnedBySlot,omitempty"` // slot -> instanceId
-	Catalyst            upgrades.CatalystOptions `json:"catalyst,omitempty"`
+	Mode                upgrades.Mode                  `json:"mode"`
+	MaxCombinations     int                            `json:"maxCombinations"`
+	ExcludedInstanceIDs map[string]bool                `json:"excludedInstanceIds,omitempty"`
+	PinnedBySlot        map[int]string                 `json:"pinnedBySlot,omitempty"` // slot -> instanceId
+	Catalyst            upgrades.CatalystOptions       `json:"catalyst,omitempty"`
+	TierAppearance      upgrades.TierAppearanceOptions `json:"tierAppearance,omitempty"`
+}
+
+func buildTierAppearancePlanForChar(
+	char wowthing.CharacterProfile,
+	rules upgrades.SeasonRules,
+	slotHW map[int]int,
+	opts OptimizeOptions,
+) upgrades.TierAppearancePlan {
+	return upgrades.BuildTierAppearancePlan(
+		char,
+		opts.Mode,
+		rules,
+		slotHW,
+		opts.ExcludedInstanceIDs,
+		opts.TierAppearance,
+		func(it wowthing.GearItem) bool {
+			return IsArmorEquippable(it, char.ClassID) && isBagItemViable(it, char, rules)
+		},
+	)
+}
+
+func effectiveItemUpgradeMode(item wowthing.GearItem, baseMode upgrades.Mode, rules upgrades.SeasonRules, plan upgrades.TierAppearancePlan) upgrades.Mode {
+	if plan.Active && !plan.CanEverSatisfyAll && !plan.IsTargetItem(item, rules) {
+		return upgrades.ModeGoldOnly
+	}
+	return baseMode
 }
 
 // GenerationResult reports the generated legal loadouts and whether deterministic pre-pruning was applied.
@@ -147,11 +174,13 @@ func isBagItemViable(it wowthing.GearItem, char wowthing.CharacterProfile, rules
 // without enumerating every combination, so the runner can decide whether to run Stage 0 per-slot screening.
 func EstimateRawSearchSpace(char wowthing.CharacterProfile, rules upgrades.SeasonRules, opts OptimizeOptions) int {
 	slotHW := upgrades.ResolveSlotHighWater(char)
+	tierAppPlan := buildTierAppearancePlanForChar(char, rules, slotHW, opts)
 	variantsByInv := make(map[int]int)
 	weapons := 0
 	for _, slot := range equippedSlotOrder {
 		if it, ok := char.EquippedItems[slot]; ok && it.ItemID > 0 {
-			n := len(upgrades.CandidateUpgradesWithCatalyst(it, opts.Mode, rules, slotHW, char, opts.Catalyst))
+			itemMode := effectiveItemUpgradeMode(it, opts.Mode, rules, tierAppPlan)
+			n := len(upgrades.CandidateUpgradesWithCatalyst(it, itemMode, rules, slotHW, char, opts.Catalyst))
 			if isWeaponInvType(it.InventoryType) {
 				weapons += n
 			} else {
@@ -163,7 +192,8 @@ func EstimateRawSearchSpace(char wowthing.CharacterProfile, rules upgrades.Seaso
 		if it.ItemID <= 0 || opts.ExcludedInstanceIDs[it.InstanceID] || !IsArmorEquippable(it, char.ClassID) || !isBagItemViable(it, char, rules) || !isBagItemSpecCompatible(it, char.ActiveSpecID) {
 			continue
 		}
-		n := len(upgrades.CandidateUpgradesWithCatalyst(it, opts.Mode, rules, slotHW, char, opts.Catalyst))
+		itemMode := effectiveItemUpgradeMode(it, opts.Mode, rules, tierAppPlan)
+		n := len(upgrades.CandidateUpgradesWithCatalyst(it, itemMode, rules, slotHW, char, opts.Catalyst))
 		if isWeaponInvType(it.InventoryType) {
 			if ClassifyWeapon(it, char.ActiveSpecID) != "" {
 				weapons += n
@@ -279,6 +309,7 @@ func BuildSingleSlotScreenCandidates(
 	opts OptimizeOptions,
 ) ([]CandidateLoadout, map[string]string) {
 	slotHW := upgrades.ResolveSlotHighWater(char)
+	tierAppPlan := buildTierAppearancePlanForChar(char, rules, slotHW, opts)
 
 	baseline := make(map[int]upgrades.UpgradedItem, len(char.EquippedItems))
 	for slot, it := range char.EquippedItems {
@@ -328,9 +359,10 @@ func BuildSingleSlotScreenCandidates(
 	}
 
 	for _, it := range allItems {
+		itemMode := effectiveItemUpgradeMode(it, opts.Mode, rules, tierAppPlan)
 		if isWeaponInvType(it.InventoryType) {
 			if ClassifyWeapon(it, char.ActiveSpecID) != "" {
-				weaponVariants = append(weaponVariants, upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char)...)
+				weaponVariants = append(weaponVariants, upgrades.CandidateUpgrades(it, itemMode, rules, slotHW, char)...)
 			}
 			continue
 		}
@@ -345,7 +377,7 @@ func BuildSingleSlotScreenCandidates(
 		if targetSlot == 0 {
 			continue
 		}
-		for _, u := range pruneDominatedVariants(upgrades.CandidateUpgrades(it, opts.Mode, rules, slotHW, char), false) {
+		for _, u := range pruneDominatedVariants(upgrades.CandidateUpgrades(it, itemMode, rules, slotHW, char), false) {
 			vk := VariantKey(u)
 			if seenVariant[vk] {
 				continue
@@ -393,10 +425,14 @@ func BuildSingleSlotScreenCandidates(
 		baseWeaponMap[wowthing.SlotOffHand] = oh
 	}
 	baseWeaponKey := WeaponComboKey(baseWeaponMap)
+	weaponScreenMode := opts.Mode
+	if tierAppPlan.Active && !tierAppPlan.CanEverSatisfyAll {
+		weaponScreenMode = upgrades.ModeGoldOnly
+	}
 	for _, wCombo := range buildWeaponCombinationsWithFilter(
 		cleanWeapons, char, nil, 24,
 		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
-		opts.Mode, rules, slotHW, isWeaponComboAffordable,
+		weaponScreenMode, rules, slotHW, isWeaponComboAffordable,
 	) {
 		wk := WeaponComboKey(wCombo)
 		if wk == baseWeaponKey || seenVariant[wk] {
@@ -514,11 +550,13 @@ func GenerateLegalLoadoutsWithScores(
 	}
 
 	// Build upgraded (and optional Matrix Catalyst) variants for every candidate item.
+	tierAppPlan := buildTierAppearancePlanForChar(char, rules, slotHW, opts)
 	variantsByInvType := make(map[int][]upgrades.UpgradedItem)
 	weaponVariants := make([]upgrades.UpgradedItem, 0)
 
 	for _, it := range allItems {
-		cands := upgrades.CandidateUpgradesWithCatalyst(it, opts.Mode, rules, slotHW, char, opts.Catalyst)
+		itemMode := effectiveItemUpgradeMode(it, opts.Mode, rules, tierAppPlan)
+		cands := upgrades.CandidateUpgradesWithCatalyst(it, itemMode, rules, slotHW, char, opts.Catalyst)
 		if isWeaponInvType(it.InventoryType) {
 			if ClassifyWeapon(it, char.ActiveSpecID) != "" {
 				weaponVariants = append(weaponVariants, cands...)
@@ -551,7 +589,14 @@ func GenerateLegalLoadoutsWithScores(
 		if preserveCatalyst && slotCap < 4 {
 			slotCap = 4
 		}
-		pool = applyPinAndCap(pool, char.EquippedItems[mapping.slot], opts.PinnedBySlot[mapping.slot], opts.Mode, slotCap, variantDPS, preserveCatalyst)
+		var preserveTierAppFn func(upgrades.UpgradedItem) bool
+		if tierAppPlan.Active && tierAppPlan.CanEverSatisfyAll && tierAppPlan.UnsatisfiedSlots[mapping.slot] {
+			slot := mapping.slot
+			preserveTierAppFn = func(u upgrades.UpgradedItem) bool {
+				return tierAppPlan.ChoiceSatisfiesSlot(slot, u, rules)
+			}
+		}
+		pool = applyPinAndCapWithPredicate(pool, char.EquippedItems[mapping.slot], opts.PinnedBySlot[mapping.slot], opts.Mode, slotCap, variantDPS, preserveCatalyst, preserveTierAppFn)
 		if len(pool) == 0 {
 			continue
 		}
@@ -621,10 +666,15 @@ func GenerateLegalLoadoutsWithScores(
 	// via WeaponComboKey so 1H+1H/MH+OH pairs NEVER double-count vs 2H weapons!)
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
 	cleanWeapons := pruneDominatedVariantsMaxCopies(weaponVariants, weaponMaxCopies(weaponRules), preserveZeroGold)
+	weaponComboMode := opts.Mode
+	if tierAppPlan.Active && !tierAppPlan.CanEverSatisfyAll {
+		weaponComboMode = upgrades.ModeGoldOnly
+	}
+	var weaponChoices []slotChoice
 	if wChoices := buildWeaponCombinationsWithFilter(
 		cleanWeapons, char, variantDPS, 12,
 		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
-		opts.Mode, rules, slotHW, isComboAffordable,
+		weaponComboMode, rules, slotHW, isComboAffordable,
 	); len(wChoices) > 0 {
 		choices := make([]slotChoice, 0, len(wChoices))
 		for _, p := range wChoices {
@@ -635,9 +685,12 @@ func GenerateLegalLoadoutsWithScores(
 			})
 		}
 		groups = append(groups, choices)
+		weaponChoices = choices
 	}
 
-	// Sort each group by Stage 0 simulated DPS (if available), then item level, then lower total crest cost.
+	// Sort each group by Stage 0 simulated DPS (if available), then item level, then lower total crest cost,
+	// preferring current-season tier pieces and currently equipped items on equal-ilvl ties (critical when
+	// Stage 0 scores are absent or tied so bag items never alphabetically beat equipped tier pieces).
 	for gi := range groups {
 		sort.SliceStable(groups[gi], func(i, j int) bool {
 			if groups[gi][i].scoreDPS != groups[gi][j].scoreDPS {
@@ -646,7 +699,15 @@ func GenerateLegalLoadoutsWithScores(
 			if groups[gi][i].scoreIlvl != groups[gi][j].scoreIlvl {
 				return groups[gi][i].scoreIlvl > groups[gi][j].scoreIlvl
 			}
-			return slotChoiceTotalCrests(groups[gi][i]) < slotChoiceTotalCrests(groups[gi][j])
+			ci, cj := slotChoiceTotalCrests(groups[gi][i]), slotChoiceTotalCrests(groups[gi][j])
+			if ci != cj {
+				return ci < cj
+			}
+			ti, tj := slotChoiceTierCount(groups[gi][i]), slotChoiceTierCount(groups[gi][j])
+			if ti != tj {
+				return ti > tj
+			}
+			return slotChoiceEquippedMatches(groups[gi][i], char.EquippedItems) > slotChoiceEquippedMatches(groups[gi][j], char.EquippedItems)
 		})
 	}
 
@@ -664,16 +725,46 @@ func GenerateLegalLoadoutsWithScores(
 				limit = 4
 			}
 			if len(groups[gi]) > limit {
-				groups[gi] = keepBaselineAndTop(groups[gi], char.EquippedItems, limit, maxCatalyst > 0)
+				var preserveSatisfy func(slotChoice) bool
+				if tierAppPlan.Active && tierAppPlan.CanEverSatisfyAll && groupIsUnsatisfiedTierAppSlot(groups[gi], tierAppPlan) {
+					preserveSatisfy = func(sc slotChoice) bool {
+						for s, u := range sc.assignments {
+							if tierAppPlan.UnsatisfiedSlots[s] && tierAppPlan.ChoiceSatisfiesSlot(s, u, rules) {
+								return true
+							}
+						}
+						return false
+					}
+				}
+				groups[gi] = keepBaselineAndTopWithPredicate(groups[gi], char.EquippedItems, limit, maxCatalyst > 0, preserveSatisfy)
 			}
 		}
 		pruneReason = fmt.Sprintf("Large search space (%d combinations) smart-pruned via Stage 0 per-slot screening and top-%d beam search.", rawSpace, maxCombos)
+	}
+	// Refresh weaponChoices from the sorted/pruned weapon group so post-beam weapon diversity
+	// tests the exact kept weapon alternatives (including the equipped weapon baseline).
+	for _, g := range groups {
+		if len(g) > 0 {
+			if _, hasMH := g[0].assignments[wowthing.SlotMainHand]; hasMH {
+				weaponChoices = g
+				break
+			}
+		}
 	}
 
 	// Order beam groups by descending marginal DPS potential (with Weapons/Trinkets/Tier prioritized
 	// on ties) so high-impact slots like Weapons and Trinkets get first pick of shared crest budgets
 	// before lower-value slots like Rings or Cloak can fill the beam.
+	// When Tier Appearance Priority is active and all 9 armor slots can potentially be maxed, expand
+	// unsatisfied tier-appearance armor slots FIRST so leftover crests unlock cleanly for later slots.
 	sort.SliceStable(groups, func(i, j int) bool {
+		if tierAppPlan.Active && tierAppPlan.CanEverSatisfyAll && len(tierAppPlan.UnsatisfiedSlots) > 0 {
+			ui := groupIsUnsatisfiedTierAppSlot(groups[i], tierAppPlan)
+			uj := groupIsUnsatisfiedTierAppSlot(groups[j], tierAppPlan)
+			if ui != uj {
+				return ui
+			}
+		}
 		gi, gj := groupMaxDPSGain(groups[i]), groupMaxDPSGain(groups[j])
 		if gi != gj {
 			return gi > gj
@@ -697,6 +788,15 @@ func GenerateLegalLoadoutsWithScores(
 		remTierSlots[gi] = remTierSlots[gi+1]
 		if groupIsTierSlot(groups[gi+1]) {
 			remTierSlots[gi]++
+		}
+	}
+	remTierAppGroups := make([]int, len(groups))
+	if tierAppPlan.Active && tierAppPlan.CanEverSatisfyAll && len(tierAppPlan.UnsatisfiedSlots) > 0 {
+		for gi := len(groups) - 2; gi >= 0; gi-- {
+			remTierAppGroups[gi] = remTierAppGroups[gi+1]
+			if groupIsUnsatisfiedTierAppSlot(groups[gi+1], tierAppPlan) {
+				remTierAppGroups[gi]++
+			}
 		}
 	}
 
@@ -734,6 +834,18 @@ func GenerateLegalLoadoutsWithScores(
 				if itemCopy.BaseItem.IsEmbellished {
 					bc.embellishedDelta++
 				}
+				if tierAppPlan.Active {
+					if itemCopy.TotalCrestCost() > 0 && !tierAppPlan.IsTargetItem(itemCopy.BaseItem, rules) {
+						bc.hasNonTargetCrestSpend = true
+					}
+					if tierAppPlan.UnsatisfiedSlots[s] {
+						if tierAppPlan.ChoiceSatisfiesSlot(s, itemCopy, rules) {
+							bc.tierAppUnsatDelta--
+						}
+					} else if tierAppPlan.SlotSatisfiedBase[s] && tierAppPlan.IsUnmaxedTargetChoice(itemCopy, rules) {
+						bc.tierAppUnsatDelta++
+					}
+				}
 				if bc.isBaseline {
 					eq, hasEq := char.EquippedItems[s]
 					if !hasEq || eq.InstanceID != itemCopy.BaseItem.InstanceID || itemCopy.TargetItemLvl != eq.ItemLevel || itemCopy.Catalyzed || itemCopy.HasBootstrap() {
@@ -748,14 +860,18 @@ func GenerateLegalLoadoutsWithScores(
 	}
 
 	beam := []partialLoadout{{
-		isBaseline: true,
+		isBaseline:         true,
+		tierAppUnsatisfied: len(tierAppPlan.UnsatisfiedSlots),
 	}}
+	stratifyTier := maxCatalyst > 0 || charOwnsMultipleTierPieces(char, opts.ExcludedInstanceIDs)
+	stratifyTierApp := tierAppPlan.Active && tierAppPlan.CanEverSatisfyAll && len(tierAppPlan.UnsatisfiedSlots) > 0
 
 	for gi, group := range beamGroups {
 		if len(group) == 0 {
 			continue
 		}
 		remTier := remTierSlots[gi]
+		remTierApp := remTierAppGroups[gi]
 		nextBeam := make([]partialLoadout, 0, minInt(len(beam)*len(group), beamLimit*2))
 		for _, partial := range beam {
 			for _, choice := range group {
@@ -781,6 +897,11 @@ func GenerateLegalLoadoutsWithScores(
 				if choice.hasCrestCost && (opts.Mode == upgrades.ModeExisting || opts.Mode == upgrades.ModeGoldOnly) {
 					continue
 				}
+				choiceUnsat := partial.tierAppUnsatisfied + choice.tierAppUnsatDelta
+				choiceNonTargetCrest := partial.hasNonTargetCrestSpend || choice.hasNonTargetCrestSpend
+				if tierAppPlan.Active && remTierApp == 0 && choiceNonTargetCrest && choiceUnsat > 0 {
+					continue
+				}
 				nextCrests := partial.crestDemand
 				if choice.hasCrestCost && numTracks > 0 {
 					for t := 0; t < numTracks; t++ {
@@ -801,21 +922,23 @@ func GenerateLegalLoadoutsWithScores(
 					}
 				}
 				nextBeam = append(nextBeam, partialLoadout{
-					slots:            nextSlots,
-					scoreDPS:         partial.scoreDPS + choice.scoreDPS,
-					scoreIlvl:        partial.scoreIlvl + choice.scoreIlvl,
-					goldCost:         choiceGold,
-					catalystCharges:  choiceCatalyst,
-					tierCount:        choiceTier,
-					embellishedCount: choiceEmbellished,
-					crestDemand:      nextCrests,
-					isBaseline:       partial.isBaseline && choice.isBaseline,
+					slots:                  nextSlots,
+					scoreDPS:               partial.scoreDPS + choice.scoreDPS,
+					scoreIlvl:              partial.scoreIlvl + choice.scoreIlvl,
+					goldCost:               choiceGold,
+					catalystCharges:        choiceCatalyst,
+					tierCount:              choiceTier,
+					embellishedCount:       choiceEmbellished,
+					crestDemand:            nextCrests,
+					isBaseline:             partial.isBaseline && choice.isBaseline,
+					tierAppUnsatisfied:     choiceUnsat,
+					hasNonTargetCrestSpend: choiceNonTargetCrest,
 				})
 			}
 		}
 		if len(nextBeam) > beamLimit {
 			pruned = true
-			nextBeam = trimPartialBeam(nextBeam, beamLimit, maxCatalyst > 0, remTier == 0, opts.Mode == upgrades.ModeAllCurrency)
+			nextBeam = trimPartialBeam(nextBeam, beamLimit, stratifyTier, remTier == 0, opts.Mode == upgrades.ModeAllCurrency, stratifyTierApp)
 		}
 		beam = nextBeam
 		if len(beam) == 0 {
@@ -828,39 +951,151 @@ func GenerateLegalLoadoutsWithScores(
 	// so ~90% of maxCombos explores the best 2pc/4pc + off-piece gear combinations instead of wasting
 	// half the simulation budget on 0pc loadouts.
 	filteredBeam := beam
-	if maxCatalyst > 0 {
+	if maxCatalyst > 0 || tierAppPlan.Active {
 		filteredBeam = make([]partialLoadout, 0, len(beam))
 		for _, p := range beam {
-			if p.catalystCharges > 0 && p.tierCount != 2 && p.tierCount != 4 {
+			if maxCatalyst > 0 && p.catalystCharges > 0 && p.tierCount != 2 && p.tierCount != 4 {
+				continue
+			}
+			if tierAppPlan.Active && p.hasNonTargetCrestSpend && p.tierAppUnsatisfied > 0 {
 				continue
 			}
 			filteredBeam = append(filteredBeam, p)
 		}
 	}
-	orderedBeam := orderFinalCandidates(filteredBeam, maxCombos, maxCatalyst > 0)
+	orderedBeam := orderFinalCandidates(filteredBeam, maxCombos, stratifyTier)
 
+	// Deduplicate identical-gear loadouts (same equipped items, ilvls, and Catalyst states) that
+	// differ only in which subset of slots used lower-track bag fodder bootstrapping. Keeping the
+	// best affordable crest path per distinct gear set prevents 2^N bootstrap permutations from
+	// crowding out genuinely different gear/tier combinations inside maxCombos.
+	trackCurrenciesDesc := trackCurrenciesByTierDesc(rules)
 	candidates := make([]CandidateLoadout, 0, minInt(maxCombos, len(orderedBeam)))
+	candIdxByGear := make(map[string]int, minInt(maxCombos, len(orderedBeam)))
 	for _, p := range orderedBeam {
+		slotMap := materializePartialSlots(p.slots)
+		if !isLoadoutGloballyLegal(slotMap) {
+			continue
+		}
+		gearKey := loadoutGearSignature(slotMap)
+		if existingIdx, seen := candIdxByGear[gearKey]; seen {
+			budget := upgrades.CheckLoadoutBudgetWithCatalyst(slotMap, opts.Mode, rules, char.Gold, char.Currencies, maxCatalyst)
+			if budget.Affordable && isBetterLoadoutBudget(budget, candidates[existingIdx].Budget, trackCurrenciesDesc) {
+				candidates[existingIdx].Slots = slotMap
+				candidates[existingIdx].Budget = budget
+			}
+			continue
+		}
 		if len(candidates) >= maxCombos {
 			pruned = true
 			if pruneReason == "" {
 				pruneReason = fmt.Sprintf("Selected top %d combinations via beam search (raw search space %d).", maxCombos, rawSpace)
 			}
-			break
-		}
-		slotMap := materializePartialSlots(p.slots)
-		if !isLoadoutGloballyLegal(slotMap) {
 			continue
 		}
 		budget := upgrades.CheckLoadoutBudgetWithCatalyst(slotMap, opts.Mode, rules, char.Gold, char.Currencies, maxCatalyst)
 		if !budget.Affordable {
 			continue
 		}
+		candIdxByGear[gearKey] = len(candidates)
 		candidates = append(candidates, CandidateLoadout{
 			ID:     fmt.Sprintf("c_%d", len(candidates)+1),
 			Slots:  slotMap,
 			Budget: budget,
 		})
+	}
+
+	// Weapon-scaling diversity safeguard: Stage 0 evaluates weapons on un-upgraded baseline gear,
+	// where a slight lead (e.g., an older embellished staff edging out a higher-ilvl staff by +3 HPS)
+	// can fill all maxCombos slots with one weapon even though the other weapon scales better on the
+	// final upgraded + tier-set loadout. Pair the top distinct non-weapon gear bases with every kept
+	// weapon choice so SimC/QE Live directly evaluates close weapon contenders on the upgraded set.
+	if len(weaponChoices) > 1 && len(candidates) > 0 && maxCombos >= 4 {
+		maxInject := maxCombos / 5
+		if maxInject < 4 {
+			maxInject = 4
+		}
+		if maxInject > 24 {
+			maxInject = 24
+		}
+		baseLimit := 4
+		seenArmorBase := make(map[string]bool, baseLimit)
+		baseIndices := make([]int, 0, baseLimit)
+		for i, c := range candidates {
+			bk := loadoutNonWeaponSignature(c.Slots)
+			if seenArmorBase[bk] {
+				continue
+			}
+			seenArmorBase[bk] = true
+			baseIndices = append(baseIndices, i)
+			if len(baseIndices) >= baseLimit {
+				break
+			}
+		}
+
+		injected := 0
+		replaceIdx := len(candidates) - 1
+		minProtectedIdx := len(baseIndices)
+		if minProtectedIdx < 1 {
+			minProtectedIdx = 1
+		}
+		for _, bi := range baseIndices {
+			if injected >= maxInject {
+				break
+			}
+			baseSlots := candidates[bi].Slots
+			for _, wChoice := range weaponChoices {
+				if injected >= maxInject {
+					break
+				}
+				altSlots := make(map[int]upgrades.UpgradedItem, len(baseSlots)+2)
+				for s, u := range baseSlots {
+					if s == wowthing.SlotMainHand || s == wowthing.SlotOffHand {
+						continue
+					}
+					altSlots[s] = u
+				}
+				for s, u := range wChoice.assignments {
+					altSlots[s] = u
+				}
+				if !isLoadoutGloballyLegal(altSlots) {
+					continue
+				}
+				if tierAppPlan.Active && slotChoiceTotalCrests(wChoice) > 0 && loadoutTierAppUnsatisfied(altSlots, tierAppPlan, rules) > 0 {
+					continue
+				}
+				gearKey := loadoutGearSignature(altSlots)
+				if existingIdx, seen := candIdxByGear[gearKey]; seen {
+					budget := upgrades.CheckLoadoutBudgetWithCatalyst(altSlots, opts.Mode, rules, char.Gold, char.Currencies, maxCatalyst)
+					if budget.Affordable && isBetterLoadoutBudget(budget, candidates[existingIdx].Budget, trackCurrenciesDesc) {
+						candidates[existingIdx].Slots = altSlots
+						candidates[existingIdx].Budget = budget
+					}
+					continue
+				}
+				budget := upgrades.CheckLoadoutBudgetWithCatalyst(altSlots, opts.Mode, rules, char.Gold, char.Currencies, maxCatalyst)
+				if !budget.Affordable {
+					continue
+				}
+				if len(candidates) < maxCombos {
+					candIdxByGear[gearKey] = len(candidates)
+					candidates = append(candidates, CandidateLoadout{
+						ID:     fmt.Sprintf("c_%d", len(candidates)+1),
+						Slots:  altSlots,
+						Budget: budget,
+					})
+					injected++
+				} else if replaceIdx >= minProtectedIdx {
+					oldKey := loadoutGearSignature(candidates[replaceIdx].Slots)
+					delete(candIdxByGear, oldKey)
+					candidates[replaceIdx].Slots = altSlots
+					candidates[replaceIdx].Budget = budget
+					candIdxByGear[gearKey] = replaceIdx
+					replaceIdx--
+					injected++
+				}
+			}
+		}
 	}
 
 	return GenerationResult{
@@ -869,6 +1104,143 @@ func GenerateLegalLoadoutsWithScores(
 		Pruned:           pruned,
 		PruneExplanation: pruneReason,
 	}
+}
+
+func loadoutNonWeaponSignature(slotMap map[int]upgrades.UpgradedItem) string {
+	var b strings.Builder
+	for _, s := range equippedSlotOrder {
+		if s == wowthing.SlotMainHand || s == wowthing.SlotOffHand {
+			continue
+		}
+		u, ok := slotMap[s]
+		if !ok {
+			b.WriteString("|-")
+			continue
+		}
+		b.WriteByte('|')
+		b.WriteString(formatUpgradedItemLine(wowthing.SlotName(s), u))
+		b.WriteByte('@')
+		b.WriteString(strconv.Itoa(u.TargetItemLvl))
+		if u.Catalyzed {
+			b.WriteString("#cat")
+		}
+	}
+	return b.String()
+}
+
+func loadoutTierAppUnsatisfied(slotMap map[int]upgrades.UpgradedItem, plan upgrades.TierAppearancePlan, rules upgrades.SeasonRules) int {
+	if !plan.Active {
+		return 0
+	}
+	unsat := len(plan.UnsatisfiedSlots)
+	for _, s := range upgrades.TierAppearanceSlots {
+		u, ok := slotMap[s]
+		if !ok {
+			continue
+		}
+		if plan.UnsatisfiedSlots[s] {
+			if plan.ChoiceSatisfiesSlot(s, u, rules) {
+				unsat--
+			}
+		} else if plan.SlotSatisfiedBase[s] && plan.IsUnmaxedTargetChoice(u, rules) {
+			unsat++
+		}
+	}
+	if unsat < 0 {
+		return 0
+	}
+	return unsat
+}
+
+func slotChoiceTierCount(sc slotChoice) int {
+	n := 0
+	for s, u := range sc.assignments {
+		if upgrades.IsTierSlot(s) && (u.Catalyzed || upgrades.IsTierSetItem(u.EffectiveItemID())) {
+			n++
+		}
+	}
+	return n
+}
+
+func slotChoiceEquippedMatches(sc slotChoice, equipped map[int]wowthing.GearItem) int {
+	n := 0
+	for s, u := range sc.assignments {
+		if eq, ok := equipped[s]; ok && eq.InstanceID != "" && eq.InstanceID == u.BaseItem.InstanceID {
+			n++
+		}
+	}
+	return n
+}
+
+func charOwnsMultipleTierPieces(char wowthing.CharacterProfile, excluded map[string]bool) bool {
+	slotsSeen := make(map[int]bool, 5)
+	check := func(it wowthing.GearItem) {
+		if it.ItemID <= 0 || !upgrades.IsTierSetItem(it.ItemID) {
+			return
+		}
+		if s := upgrades.TierSlotForInventoryType(it.InventoryType); s > 0 {
+			slotsSeen[s] = true
+		}
+	}
+	for _, it := range char.EquippedItems {
+		check(it)
+	}
+	for _, it := range char.BagItems {
+		if excluded[it.InstanceID] {
+			continue
+		}
+		check(it)
+	}
+	return len(slotsSeen) >= 2
+}
+
+func loadoutGearSignature(slotMap map[int]upgrades.UpgradedItem) string {
+	var b strings.Builder
+	for _, s := range equippedSlotOrder {
+		u, ok := slotMap[s]
+		if !ok {
+			b.WriteString("|-")
+			continue
+		}
+		b.WriteByte('|')
+		b.WriteString(formatUpgradedItemLine(wowthing.SlotName(s), u))
+		b.WriteByte('@')
+		b.WriteString(strconv.Itoa(u.TargetItemLvl))
+		if u.Catalyzed {
+			b.WriteString("#cat")
+		}
+	}
+	return b.String()
+}
+
+func trackCurrenciesByTierDesc(rules upgrades.SeasonRules) []int {
+	tracks := append([]upgrades.TrackRule(nil), rules.Tracks...)
+	sort.Slice(tracks, func(i, j int) bool {
+		return tracks[i].TierOrder > tracks[j].TierOrder
+	})
+	out := make([]int, 0, len(tracks))
+	for _, t := range tracks {
+		if t.CrestCurrencyID > 0 {
+			out = append(out, t.CrestCurrencyID)
+		}
+	}
+	return out
+}
+
+// isBetterLoadoutBudget compares two affordable budgets for the EXACT same equipped gear set.
+// Prefers fewer Catalyst charges, then fewer higher-tier crests (Myth -> Hero -> Champion -> Veteran -> Adventurer),
+// then lower total gold cost.
+func isBetterLoadoutBudget(cand, best upgrades.BudgetSummary, trackCurrenciesDesc []int) bool {
+	if cand.CatalystChargesSpent != best.CatalystChargesSpent {
+		return cand.CatalystChargesSpent < best.CatalystChargesSpent
+	}
+	for _, curID := range trackCurrenciesDesc {
+		cc, bc := cand.CrestsSpent[curID], best.CrestsSpent[curID]
+		if cc != bc {
+			return cc < bc
+		}
+	}
+	return cand.TotalGoldCost < best.TotalGoldCost
 }
 
 func isWeaponInvType(invType int) bool {
@@ -890,28 +1262,32 @@ type beamEntry struct {
 }
 
 type beamChoice struct {
-	entries          []beamEntry
-	scoreDPS         float64
-	scoreIlvl        int
-	goldCost         int64
-	catalystCharges  int
-	tierDelta        int
-	embellishedDelta int
-	crestDemand      [maxBeamTracks]int
-	hasCrestCost     bool
-	isBaseline       bool
+	entries                []beamEntry
+	scoreDPS               float64
+	scoreIlvl              int
+	goldCost               int64
+	catalystCharges        int
+	tierDelta              int
+	embellishedDelta       int
+	crestDemand            [maxBeamTracks]int
+	hasCrestCost           bool
+	isBaseline             bool
+	tierAppUnsatDelta      int
+	hasNonTargetCrestSpend bool
 }
 
 type partialLoadout struct {
-	slots            [18]*upgrades.UpgradedItem
-	scoreDPS         float64
-	scoreIlvl        int
-	goldCost         int64
-	catalystCharges  int
-	tierCount        int
-	embellishedCount int
-	crestDemand      [maxBeamTracks]int
-	isBaseline       bool
+	slots                  [18]*upgrades.UpgradedItem
+	scoreDPS               float64
+	scoreIlvl              int
+	goldCost               int64
+	catalystCharges        int
+	tierCount              int
+	embellishedCount       int
+	crestDemand            [maxBeamTracks]int
+	isBaseline             bool
+	tierAppUnsatisfied     int
+	hasNonTargetCrestSpend bool
 }
 
 // choiceGoldAndCrestDemand sums gold and per-track crest demand across a slot choice's assignments
@@ -1139,6 +1515,18 @@ func groupIsTierSlot(group []slotChoice) bool {
 	return false
 }
 
+func groupIsUnsatisfiedTierAppSlot(group []slotChoice, plan upgrades.TierAppearancePlan) bool {
+	if !plan.Active || len(plan.UnsatisfiedSlots) == 0 || len(group) == 0 {
+		return false
+	}
+	for slot := range group[0].assignments {
+		if plan.UnsatisfiedSlots[slot] {
+			return true
+		}
+	}
+	return false
+}
+
 func partialHasZeroCrests(p partialLoadout) bool {
 	for _, c := range p.crestDemand {
 		if c > 0 {
@@ -1148,13 +1536,13 @@ func partialHasZeroCrests(p partialLoadout) bool {
 	return true
 }
 
-func trimPartialBeam(nextBeam []partialLoadout, beamLimit int, stratifyTier bool, tierSlotsDone bool, stratifyCrests bool) []partialLoadout {
+func trimPartialBeam(nextBeam []partialLoadout, beamLimit int, stratifyTier bool, tierSlotsDone bool, stratifyCrests bool, stratifyTierApp bool) []partialLoadout {
 	if len(nextBeam) <= beamLimit {
 		return nextBeam
 	}
 	var ordered []partialLoadout
 	if stratifyCrests {
-		ordered = orderBeamByCrestBuckets(nextBeam, stratifyTier)
+		ordered = orderBeamByCrestBuckets(nextBeam, stratifyTier, stratifyTierApp)
 	} else if stratifyTier && tierSlotsDone {
 		ordered = orderFinalCandidates(nextBeam, beamLimit, true)
 	} else {
@@ -1198,10 +1586,11 @@ func trimPartialBeam(nextBeam []partialLoadout, beamLimit int, stratifyTier bool
 // orderBeamByCrestBuckets round-robins across distinct crestDemand budget signatures (and tier count
 // when Catalyst is active) so spending crests on an earlier slot can never crowd out loadouts that
 // saved those crests for higher-value later slots (e.g. Weapons or Trinkets).
-func orderBeamByCrestBuckets(beam []partialLoadout, stratifyTier bool) []partialLoadout {
+func orderBeamByCrestBuckets(beam []partialLoadout, stratifyTier bool, stratifyTierApp bool) []partialLoadout {
 	type bucketKey struct {
-		tier   int
-		crests [maxBeamTracks]int
+		tier         int
+		tierAppUnsat int
+		crests       [maxBeamTracks]int
 	}
 	buckets := make(map[bucketKey][]partialLoadout)
 	for _, p := range beam {
@@ -1212,7 +1601,14 @@ func orderBeamByCrestBuckets(beam []partialLoadout, stratifyTier bool) []partial
 				tc = 4
 			}
 		}
-		k := bucketKey{tier: tc, crests: p.crestDemand}
+		unsat := 0
+		if stratifyTierApp {
+			unsat = p.tierAppUnsatisfied
+			if unsat < 0 {
+				unsat = 0
+			}
+		}
+		k := bucketKey{tier: tc, tierAppUnsat: unsat, crests: p.crestDemand}
 		buckets[k] = append(buckets[k], p)
 	}
 	keys := make([]bucketKey, 0, len(buckets))
@@ -1236,6 +1632,9 @@ func orderBeamByCrestBuckets(beam []partialLoadout, stratifyTier bool) []partial
 		}
 	}
 	sort.Slice(keys, func(i, j int) bool {
+		if stratifyTierApp && keys[i].tierAppUnsat != keys[j].tierAppUnsat {
+			return keys[i].tierAppUnsat < keys[j].tierAppUnsat
+		}
 		if stratifyTier && keys[i].tier != keys[j].tier {
 			return tierRank(keys[i].tier) < tierRank(keys[j].tier)
 		}
@@ -1405,6 +1804,19 @@ func applyPinAndCap(
 	variantDPS map[string]float64,
 	preserveCatalyst bool,
 ) []upgrades.UpgradedItem {
+	return applyPinAndCapWithPredicate(pool, equipped, pinnedInstanceID, mode, maxPerSlot, variantDPS, preserveCatalyst, nil)
+}
+
+func applyPinAndCapWithPredicate(
+	pool []upgrades.UpgradedItem,
+	equipped wowthing.GearItem,
+	pinnedInstanceID string,
+	mode upgrades.Mode,
+	maxPerSlot int,
+	variantDPS map[string]float64,
+	preserveCatalyst bool,
+	preserveMatch func(upgrades.UpgradedItem) bool,
+) []upgrades.UpgradedItem {
 	if pinnedInstanceID != "" {
 		var pinned []upgrades.UpgradedItem
 		for _, u := range pool {
@@ -1453,6 +1865,19 @@ func applyPinAndCap(
 		}
 		if pool[i].TotalCrestCost() != pool[j].TotalCrestCost() {
 			return pool[i].TotalCrestCost() < pool[j].TotalCrestCost()
+		}
+		// On equal score/ilvl/crests, prefer current-season tier pieces and currently equipped items
+		// over bag items (so "bag-..." never alphabetically beats "eq-..." tier gear).
+		ti, tj := upgrades.IsTierSetItem(pool[i].EffectiveItemID()), upgrades.IsTierSetItem(pool[j].EffectiveItemID())
+		if ti != tj {
+			return ti
+		}
+		if equipped.InstanceID != "" {
+			ei := pool[i].BaseItem.InstanceID == equipped.InstanceID
+			ej := pool[j].BaseItem.InstanceID == equipped.InstanceID
+			if ei != ej {
+				return ei
+			}
 		}
 		// Prefer un-catalyzed on exact ties, then direct over bootstrap, then deterministic variant key ordering.
 		if pool[i].Catalyzed != pool[j].Catalyzed {
@@ -1595,6 +2020,26 @@ func applyPinAndCap(
 				used[i] = true
 				out = append(out, u)
 				break
+			}
+		}
+	}
+	// Preserve the highest-scoring option matching preserveMatch (e.g. a 6/6 tier-appearance piece)
+	// if not already kept.
+	if preserveMatch != nil {
+		hasMatch := false
+		for _, u := range out {
+			if preserveMatch(u) {
+				hasMatch = true
+				break
+			}
+		}
+		if !hasMatch {
+			for i, u := range pool {
+				if !used[i] && preserveMatch(u) {
+					used[i] = true
+					out = append(out, u)
+					break
+				}
 			}
 		}
 	}
@@ -2680,6 +3125,16 @@ func sameIntSlice(a, b []int) bool {
 }
 
 func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, limit int, preserveCatalyst bool) []slotChoice {
+	return keepBaselineAndTopWithPredicate(items, equipped, limit, preserveCatalyst, nil)
+}
+
+func keepBaselineAndTopWithPredicate(
+	items []slotChoice,
+	equipped map[int]wowthing.GearItem,
+	limit int,
+	preserveCatalyst bool,
+	preserveMatch func(slotChoice) bool,
+) []slotChoice {
 	if len(items) <= limit {
 		return items
 	}
@@ -2858,6 +3313,24 @@ func keepBaselineAndTop(items []slotChoice, equipped map[int]wowthing.GearItem, 
 				out = append(out, sc)
 				used[i] = true
 				break
+			}
+		}
+	}
+	if preserveMatch != nil {
+		hasMatch := false
+		for _, sc := range out {
+			if preserveMatch(sc) {
+				hasMatch = true
+				break
+			}
+		}
+		if !hasMatch {
+			for i, sc := range items {
+				if !used[i] && preserveMatch(sc) {
+					out = append(out, sc)
+					used[i] = true
+					break
+				}
 			}
 		}
 	}
