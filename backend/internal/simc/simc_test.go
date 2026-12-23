@@ -1891,6 +1891,182 @@ func TestAllCurrency_ProtWarriorUpgradesBag2HToUnlockBoth1HAndShield(t *testing.
 	}
 }
 
+func TestDualWieldCanonicalOrderingAndDemonHunterDungeonSliceFlag(t *testing.T) {
+	// 1. Devourer DH (spellcaster DW, spec 1480): higher-ilvl glaive must always occupy MainHand.
+	g295 := upgrades.UpgradedItem{
+		BaseItem:      wowthing.GearItem{InstanceID: "eq-16", ItemID: 272277, InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive, PrimaryStat: PrimaryStatIntellect},
+		TargetItemLvl: 295,
+	}
+	g292 := upgrades.UpgradedItem{
+		BaseItem:      wowthing.GearItem{InstanceID: "eq-17", ItemID: 272277, InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive, PrimaryStat: PrimaryStatIntellect},
+		TargetItemLvl: 292,
+	}
+	devCombos := enumerateWeaponPairsWithEquipped([]upgrades.UpgradedItem{g292, g295}, 1480, "eq-16", "eq-17")
+	if len(devCombos) != 1 || devCombos[0][wowthing.SlotMainHand].TargetItemLvl != 295 || devCombos[0][wowthing.SlotOffHand].TargetItemLvl != 292 {
+		t.Fatalf("expected exactly 1 canonical Devourer glaive pair (295 MH, 292 OH), got %+v", devCombos)
+	}
+
+	// 2. Melee DW (Havoc DH, spec 577): identical enchants -> higher ilvl in MH only; different enchants -> both orders kept.
+	m308 := upgrades.UpgradedItem{
+		BaseItem:      wowthing.GearItem{InstanceID: "w-1", ItemID: 272277, InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive, PrimaryStat: PrimaryStatAgility, EnchantmentIDs: []int{7400}},
+		TargetItemLvl: 308,
+	}
+	m295SameEnch := upgrades.UpgradedItem{
+		BaseItem:      wowthing.GearItem{InstanceID: "w-2", ItemID: 272278, InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive, PrimaryStat: PrimaryStatAgility, EnchantmentIDs: []int{7400}},
+		TargetItemLvl: 295,
+	}
+	sameEnchCombos := enumerateWeaponPairsWithEquipped([]upgrades.UpgradedItem{m295SameEnch, m308}, 577, "", "")
+	if len(sameEnchCombos) != 1 || sameEnchCombos[0][wowthing.SlotMainHand].TargetItemLvl != 308 {
+		t.Fatalf("expected 1 canonical melee pair when speed and enchants match (308 MH), got %+v", sameEnchCombos)
+	}
+
+	m295DiffEnch := m295SameEnch
+	m295DiffEnch.BaseItem.EnchantmentIDs = []int{7401}
+	diffEnchCombos := enumerateWeaponPairsWithEquipped([]upgrades.UpgradedItem{m295DiffEnch, m308}, 577, "", "")
+	if len(diffEnchCombos) != 2 {
+		t.Fatalf("expected both MH/OH orders preserved when melee weapons have different enchants, got %d", len(diffEnchCombos))
+	}
+
+	// 3. GenerateProfilesetSimc emits enable_dungeon_slice=1 only when EnableDungeonSlice is true on DungeonSlice.
+	char := sampleCharacter()
+	dsOff := DefaultSimSettings()
+	dsOff.FightStyle = "DungeonSlice"
+	dsOff.EnableDungeonSlice = false
+	if strings.Contains(GenerateProfilesetSimc(char, dsOff, nil, 2, 0.2, 0, "out.json"), "enable_dungeon_slice=1") {
+		t.Fatalf("expected enable_dungeon_slice=1 omitted when EnableDungeonSlice is false")
+	}
+	dsOn := dsOff
+	dsOn.EnableDungeonSlice = true
+	if !strings.Contains(GenerateProfilesetSimc(char, dsOn, nil, 2, 0.2, 0, "out.json"), "enable_dungeon_slice=1") {
+		t.Fatalf("expected enable_dungeon_slice=1 emitted when EnableDungeonSlice is true")
+	}
+}
+
+func TestDuplicateDualWieldAndRingDeduplication(t *testing.T) {
+	// 1. 3 copies of Spirit-Reaver (equipped 295 MH, equipped 292 OH, identical bag 292):
+	//    maxCopies=2 must prune the 3rd (bag) copy so no loadout swaps OH to an identical bag copy.
+	sr295 := upgrades.UpgradedItem{
+		BaseItem: wowthing.GearItem{
+			InstanceID: "eq-16", Source: "equipped", Slot: wowthing.SlotMainHand,
+			ItemID: 272277, Name: "Spirit-Reaver", ItemLevel: 295, Context: 109,
+			InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive,
+			PrimaryStat: PrimaryStatIntellect, BonusIDs: []int{12834, 6652},
+		},
+		TargetItemLvl:  295,
+		TargetBonusIDs: []int{12834, 6652},
+	}
+	sr292Eq := upgrades.UpgradedItem{
+		BaseItem: wowthing.GearItem{
+			InstanceID: "eq-17", Source: "equipped", Slot: wowthing.SlotOffHand,
+			ItemID: 272277, Name: "Spirit-Reaver", ItemLevel: 292, Context: 177,
+			InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive,
+			PrimaryStat: PrimaryStatIntellect, BonusIDs: []int{12833, 6652, 11215},
+		},
+		TargetItemLvl:  292,
+		TargetBonusIDs: []int{12833, 6652, 11215},
+	}
+	sr292Bag := sr292Eq
+	sr292Bag.BaseItem.InstanceID = "bag-1-1"
+	sr292Bag.BaseItem.Source = "bag"
+	sr292Bag.BaseItem.Slot = 1
+
+	pruned := pruneDominatedVariantsMaxCopies([]upgrades.UpgradedItem{sr295, sr292Eq, sr292Bag}, 2, false)
+	if len(pruned) != 2 {
+		t.Fatalf("expected 3rd identical glaive copy pruned under maxCopies=2, got %d items: %+v", len(pruned), pruned)
+	}
+	for _, u := range pruned {
+		if u.BaseItem.InstanceID == "bag-1-1" {
+			t.Fatalf("expected bag copy to be pruned in favor of equipped 295+292 copies")
+		}
+	}
+
+	// 2. Multiple upgrade variants of the SAME physical weapon must count as only 1 dominating instance,
+	//    so a 2nd copy in bags is preserved for dual-wielding.
+	sr298Up := sr295
+	sr298Up.TargetItemLvl = 298
+	sr298Up.CrestCurrency = 3444
+	sr298Up.CrestCost = 20
+	twoInstPruned := pruneDominatedVariantsMaxCopies([]upgrades.UpgradedItem{sr295, sr298Up, sr292Bag}, 2, false)
+	hasBag := false
+	for _, u := range twoInstPruned {
+		if u.BaseItem.InstanceID == "bag-1-1" {
+			hasBag = true
+		}
+	}
+	if !hasBag {
+		t.Fatalf("expected bag copy preserved when only 1 distinct other physical weapon dominates it")
+	}
+
+	// 3. Pair-level deduplication: even when 2 identical copies survive alongside another weapon
+	//    (e.g., OtherGlaive 305 MH + equipped Spirit-Reaver 292 OH + bag Spirit-Reaver 292),
+	//    enumerateWeaponPairsWithEquipped must keep only ONE (305 MH, 292 OH) pair using eq-17
+	//    while still keeping the dual-292 pair (eq-17, bag-1-1).
+	other305 := upgrades.UpgradedItem{
+		BaseItem: wowthing.GearItem{
+			InstanceID: "eq-16-other", Source: "equipped", Slot: wowthing.SlotMainHand,
+			ItemID: 272299, Name: "Other-Glaive", ItemLevel: 305, Context: 109,
+			InventoryType: wowthing.InvOneHand, ClassID: ItemClassWeapon, SubclassID: WeaponWarglaive,
+			PrimaryStat: PrimaryStatIntellect, BonusIDs: []int{12841, 6652},
+		},
+		TargetItemLvl:  305,
+		TargetBonusIDs: []int{12841, 6652},
+	}
+	combos := enumerateWeaponPairsWithEquipped([]upgrades.UpgradedItem{other305, sr292Eq, sr292Bag}, 1480, "eq-16-other", "eq-17")
+	if len(combos) != 2 {
+		t.Fatalf("expected exactly 2 distinct weapon pairs ((305, eq-17) and (eq-17, bag-1-1)), got %d: %+v", len(combos), combos)
+	}
+	for _, c := range combos {
+		if c[wowthing.SlotMainHand].BaseItem.InstanceID == "eq-16-other" && c[wowthing.SlotOffHand].BaseItem.InstanceID != "eq-17" {
+			t.Fatalf("expected equipped eq-17 preferred over identical bag copy in (305, 292) pair, got OH=%s", c[wowthing.SlotOffHand].BaseItem.InstanceID)
+		}
+	}
+
+	// 4. Unordered pair deduplication for crafted (non-unique) rings:
+	//    equipped Ring1 (Crafted 305) + equipped Ring2 (Other 305) + bag identical Crafted 305 + 3rd bag Crafted 305.
+	craftedEq := upgrades.UpgradedItem{
+		BaseItem: wowthing.GearItem{
+			InstanceID: "eq-r1", Source: "equipped", Slot: wowthing.SlotRing1,
+			ItemID: 400001, Name: "Crafted Band", ItemLevel: 305, CraftedQuality: 5,
+			InventoryType: wowthing.InvFinger, CraftedStats: []int{32, 36},
+		},
+		TargetItemLvl: 305,
+	}
+	craftedBag1 := craftedEq
+	craftedBag1.BaseItem.InstanceID = "bag-r1"
+	craftedBag1.BaseItem.Source = "bag"
+	craftedBag1.BaseItem.Slot = 1
+	craftedBag2 := craftedEq
+	craftedBag2.BaseItem.InstanceID = "bag-r2"
+	craftedBag2.BaseItem.Source = "bag"
+	craftedBag2.BaseItem.Slot = 2
+	otherRing := upgrades.UpgradedItem{
+		BaseItem: wowthing.GearItem{
+			InstanceID: "eq-r2", Source: "equipped", Slot: wowthing.SlotRing2,
+			ItemID: 400002, Name: "Raid Band", ItemLevel: 305,
+			InventoryType: wowthing.InvFinger,
+		},
+		TargetItemLvl: 305,
+	}
+	prunedRings := pruneRingVariantsWithGold(
+		[]upgrades.UpgradedItem{craftedEq, craftedBag1, craftedBag2, otherRing},
+		craftedEq.BaseItem, otherRing.BaseItem, false,
+	)
+	if len(prunedRings) != 3 {
+		t.Fatalf("expected 3rd identical crafted ring pruned (max 2 + other ring), got %d", len(prunedRings))
+	}
+	ringPairs := buildUnorderedPairs(wowthing.SlotRing1, wowthing.SlotRing2, prunedRings, craftedEq.BaseItem, otherRing.BaseItem)
+	if len(ringPairs) != 2 {
+		t.Fatalf("expected 2 distinct ring pairs ((eq-r1, eq-r2) and (eq-r1, bag-r1)), got %d", len(ringPairs))
+	}
+	for _, p := range ringPairs {
+		r1ID := p[wowthing.SlotRing1].BaseItem.InstanceID
+		r2ID := p[wowthing.SlotRing2].BaseItem.InstanceID
+		if (r1ID == "bag-r1" && r2ID == "eq-r2") || (r1ID == "eq-r2" && r2ID == "bag-r1") {
+			t.Fatalf("expected equipped eq-r1 preferred over identical bag-r1 when paired with eq-r2, got %s + %s", r1ID, r2ID)
+		}
+	}
+}
+
 
 
 

@@ -504,6 +504,15 @@ exit 0
 		{"invalid mode", map[string]any{"character": baseChar, "mode": "free-mythic"}},
 		{"qe-live non-healer", map[string]any{"character": baseChar, "mode": "existing", "settings": map[string]any{"engine": "qe-live"}}},
 		{"tank dungeon slice", map[string]any{"character": baseChar, "mode": "existing", "settings": map[string]any{"fightStyle": "DungeonSlice"}}},
+		{"dh dungeon slice without override", map[string]any{
+			"character": wowthing.CharacterProfile{
+				ID: 2, Name: "Demanda", RealmName: "Thunderhorn", RealmSlug: "thunderhorn", Region: "us",
+				Level: 90, ClassID: 12, ClassSlug: "demonhunter", RaceSlug: "night_elf", ActiveSpecID: 1480, SpecSlug: "devourer", Role: "spell",
+				EquippedItems: baseChar.EquippedItems,
+			},
+			"mode":     "existing",
+			"settings": map[string]any{"fightStyle": "DungeonSlice"},
+		}},
 	} {
 		raw, _ := json.Marshal(tc.body)
 		resp, err := http.Post(ts.URL+"/api/sims", "application/json", bytes.NewReader(raw))

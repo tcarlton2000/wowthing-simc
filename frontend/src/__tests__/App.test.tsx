@@ -1016,6 +1016,69 @@ describe('Batch 3 UX & accessibility regressions', () => {
     expect(screen.getByText(/Upgrade first to unlock 308 slot discount \(not equipped\)/i)).toBeInTheDocument();
     expect(screen.getByText('0 (Gold-only)')).toBeInTheDocument();
   });
+
+  it('warns on Demon Hunter DungeonSlice and unlocks Run when Force enable DungeonSlice is checked', () => {
+    const onSettingsChange = vi.fn();
+    const baseSettings = {
+      engine: 'simc' as const,
+      contentType: 'Raid' as const,
+      fightStyle: 'DungeonSlice',
+      enableDungeonSlice: false,
+      targets: 1,
+      durationSec: 360,
+      targetError: 0.2,
+      iterations: 0,
+      bloodlust: true,
+      arcaneIntellect: true,
+      battleShout: true,
+      fortitude: true,
+      markOfTheWild: true,
+      chaosBrand: true,
+      mysticTouch: true,
+      skyfury: true,
+      huntersMark: true,
+      bleeding: true,
+      flask: '',
+      food: '',
+      augmentRune: false,
+      potion: '',
+    };
+
+    const { rerender } = render(
+      <SimConfigurator
+        characterRole="spell"
+        characterClassId={12}
+        mode="existing"
+        settings={baseSettings}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={onSettingsChange}
+        onRunSim={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/disables/i)).toHaveTextContent(/Demon Hunter/i);
+    expect(screen.getByRole('button', { name: /Find Best Gear Locally/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText(/Force enable DungeonSlice anyway/i));
+    expect(onSettingsChange).toHaveBeenCalledWith(expect.objectContaining({ enableDungeonSlice: true }));
+
+    rerender(
+      <SimConfigurator
+        characterRole="spell"
+        characterClassId={12}
+        mode="existing"
+        settings={{ ...baseSettings, enableDungeonSlice: true }}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={onSettingsChange}
+        onRunSim={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('button', { name: /Find Best Gear Locally/i })).toBeEnabled();
+  });
 });
 
 

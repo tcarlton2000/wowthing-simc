@@ -170,6 +170,7 @@ export interface SimSettings {
   engine?: 'simc' | 'qe-live';
   contentType?: 'Raid' | 'Dungeon';
   fightStyle: string;
+  enableDungeonSlice?: boolean;
   targets: number;
   durationSec: number;
   targetError: number;

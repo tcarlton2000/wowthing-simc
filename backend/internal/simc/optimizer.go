@@ -235,7 +235,7 @@ func Stage0ReferenceCharacter(char wowthing.CharacterProfile, rules upgrades.Sea
 		}
 	}
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
-	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
+	cleanWeapons := pruneDominatedVariantsMaxCopies(weaponVariants, weaponMaxCopies(weaponRules), false)
 	combos := buildWeaponCombinations(
 		cleanWeapons, char, nil, 12,
 		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
@@ -383,7 +383,7 @@ func BuildSingleSlotScreenCandidates(
 	// Screen complete legal weapon setups (2H, MH+OH, DW 1H+1H) together so 2H weapons and 1H+1H / MH+OH
 	// pairs are compared accurately on true DPS delta with zero double-counting.
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
-	cleanWeapons := pruneDominatedVariants(weaponVariants, !weaponRules.DualWield)
+	cleanWeapons := pruneDominatedVariantsMaxCopies(weaponVariants, weaponMaxCopies(weaponRules), false)
 	_, _, _, isWeaponComboAffordable := buildCrestBudgetHelper(char, rules, opts.Mode)
 	baseWeaponMap := make(map[int]upgrades.UpgradedItem, 2)
 	if mh, ok := baseline[wowthing.SlotMainHand]; ok {
@@ -589,7 +589,7 @@ func GenerateLegalLoadoutsWithScores(
 	ringPool := pruneRingVariantsWithGold(variantsByInvType[wowthing.InvFinger], eqR1, eqR2, preserveZeroGold)
 	ringPool = applyPairPoolCap(ringPool, eqR1, eqR2, pinR1, pinR2, opts.Mode, 4, variantDPS)
 	if ringPairs := filterAffordableCombos(filterPinnedPairs(
-		buildUnorderedPairs(wowthing.SlotRing1, wowthing.SlotRing2, ringPool, eqR1, eqR2),
+		buildUnorderedPairsWithPins(wowthing.SlotRing1, wowthing.SlotRing2, ringPool, eqR1, eqR2, pinR1, pinR2),
 		wowthing.SlotRing1, wowthing.SlotRing2, pinR1, pinR2,
 	)); len(ringPairs) > 0 {
 		choices := make([]slotChoice, 0, len(ringPairs))
@@ -607,7 +607,7 @@ func GenerateLegalLoadoutsWithScores(
 	trinketPool := pruneDominatedVariantsWithGold(variantsByInvType[wowthing.InvTrinket], true, preserveZeroGold)
 	trinketPool = applyPairPoolCap(trinketPool, eqT1, eqT2, pinT1, pinT2, opts.Mode, 4, variantDPS)
 	if trinketPairs := filterAffordableCombos(filterPinnedPairs(
-		buildUnorderedPairs(wowthing.SlotTrinket1, wowthing.SlotTrinket2, trinketPool, eqT1, eqT2),
+		buildUnorderedPairsWithPins(wowthing.SlotTrinket1, wowthing.SlotTrinket2, trinketPool, eqT1, eqT2, pinT1, pinT2),
 		wowthing.SlotTrinket1, wowthing.SlotTrinket2, pinT1, pinT2,
 	)); len(trinketPairs) > 0 {
 		choices := make([]slotChoice, 0, len(trinketPairs))
@@ -620,7 +620,7 @@ func GenerateLegalLoadoutsWithScores(
 	// Weapons (2H vs MH+OH / dual-wield; filter by spec PrimaryStat and score complete weapon combos
 	// via WeaponComboKey so 1H+1H/MH+OH pairs NEVER double-count vs 2H weapons!)
 	weaponRules := GetSpecWeaponRules(char.ActiveSpecID)
-	cleanWeapons := pruneDominatedVariantsWithGold(weaponVariants, !weaponRules.DualWield, preserveZeroGold)
+	cleanWeapons := pruneDominatedVariantsMaxCopies(weaponVariants, weaponMaxCopies(weaponRules), preserveZeroGold)
 	if wChoices := buildWeaponCombinationsWithFilter(
 		cleanWeapons, char, variantDPS, 12,
 		opts.PinnedBySlot[wowthing.SlotMainHand], opts.PinnedBySlot[wowthing.SlotOffHand],
@@ -1789,6 +1789,10 @@ func filterPinnedPairs(
 }
 
 func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem) []map[int]upgrades.UpgradedItem {
+	return buildUnorderedPairsWithPins(slot1, slot2, pool, eq1, eq2, "", "")
+}
+
+func buildUnorderedPairsWithPins(slot1, slot2 int, pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem, pin1, pin2 string) []map[int]upgrades.UpgradedItem {
 	if len(pool) == 0 {
 		return nil
 	}
@@ -1840,7 +1844,13 @@ func buildUnorderedPairs(slot1, slot2 int, pool []upgrades.UpgradedItem, eq1, eq
 		}
 		return singles
 	}
-	return pairs
+	return deduplicateSlotCombos(
+		pairs,
+		[]int{slot1, slot2},
+		map[int]string{slot1: eq1.InstanceID, slot2: eq2.InstanceID},
+		map[int]string{slot1: pin1, slot2: pin2},
+		true,
+	)
 }
 
 func buildWeaponCombinations(
@@ -1891,10 +1901,12 @@ func buildWeaponCombinationsWithFilter(
 			statMatched = append(statMatched, u)
 		}
 	}
-	combos := enumerateWeaponPairs(statMatched, char.ActiveSpecID)
+	eqMHID := char.EquippedItems[wowthing.SlotMainHand].InstanceID
+	eqOHID := char.EquippedItems[wowthing.SlotOffHand].InstanceID
+	combos := enumerateWeaponPairsWithEquippedAndPins(statMatched, char.ActiveSpecID, eqMHID, eqOHID, pinMH, pinOH)
 	if len(combos) == 0 {
 		// Fallback if the character owns zero on-spec weapons (e.g., logged out in off-spec gear with main weapons in bank).
-		combos = enumerateWeaponPairs(pool, char.ActiveSpecID)
+		combos = enumerateWeaponPairsWithEquippedAndPins(pool, char.ActiveSpecID, eqMHID, eqOHID, pinMH, pinOH)
 	}
 	// In all-currency mode, check whether upgrading an owned equippable 2H weapon in bags first
 	// saves crests across any MH+OH / 1H+Shield / dual-wield 1H+1H upgrade pair (before affordability
@@ -2033,10 +2045,19 @@ func buildWeaponCombinationsWithFilter(
 }
 
 func enumerateWeaponPairs(pool []upgrades.UpgradedItem, specID int) []map[int]upgrades.UpgradedItem {
+	return enumerateWeaponPairsWithEquipped(pool, specID, "", "")
+}
+
+func enumerateWeaponPairsWithEquipped(pool []upgrades.UpgradedItem, specID int, eqMH, eqOH string) []map[int]upgrades.UpgradedItem {
+	return enumerateWeaponPairsWithEquippedAndPins(pool, specID, eqMH, eqOH, "", "")
+}
+
+func enumerateWeaponPairsWithEquippedAndPins(pool []upgrades.UpgradedItem, specID int, eqMH, eqOH, pinMH, pinOH string) []map[int]upgrades.UpgradedItem {
 	if len(pool) == 0 {
 		return nil
 	}
 	rules := GetSpecWeaponRules(specID)
+	isSpellDW := SpecPrimaryStat(specID) == PrimaryStatIntellect
 
 	var twoHand, oneHand, mainOnly, offOnly []upgrades.UpgradedItem
 	for _, u := range pool {
@@ -2093,9 +2114,9 @@ func enumerateWeaponPairs(pool []upgrades.UpgradedItem, specID int) []map[int]up
 		}
 	}
 
-	// 4. Dual-wield 1H+1H (or MH+1H)
+	// 4. Dual-wield MH+1H (asymmetric: mainOnly must stay in MainHand) and 1H+1H.
 	if rules.DualWield {
-		for _, mh := range mhPool {
+		for _, mh := range mainOnly {
 			for _, oh := range oneHand {
 				if mh.BaseItem.InstanceID == oh.BaseItem.InstanceID {
 					continue
@@ -2109,9 +2130,250 @@ func enumerateWeaponPairs(pool []upgrades.UpgradedItem, specID int) []map[int]up
 				})
 			}
 		}
+
+		// Canonicalize symmetric 1H+1H pairs so higher-ilvl weapon always occupies MainHand when
+		// hand order is symmetric (spellcaster DW like Devourer DH, or melee DW with identical
+		// weapon subclass and enchants), eliminating pointless MH/OH Monte Carlo swap noise.
+		orderCanonical := func(a, b upgrades.UpgradedItem) (upgrades.UpgradedItem, upgrades.UpgradedItem) {
+			if a.TargetItemLvl != b.TargetItemLvl {
+				if a.TargetItemLvl > b.TargetItemLvl {
+					return a, b
+				}
+				return b, a
+			}
+			// On equal ilvl, preserve existing equipped hand assignment to avoid phantom swaps.
+			if (eqMH != "" && b.BaseItem.InstanceID == eqMH) || (eqOH != "" && a.BaseItem.InstanceID == eqOH) {
+				return b, a
+			}
+			if (eqMH != "" && a.BaseItem.InstanceID == eqMH) || (eqOH != "" && b.BaseItem.InstanceID == eqOH) {
+				return a, b
+			}
+			if VariantKey(a) <= VariantKey(b) {
+				return a, b
+			}
+			return b, a
+		}
+
+		for i := 0; i < len(oneHand); i++ {
+			for j := i + 1; j < len(oneHand); j++ {
+				a, b := oneHand[i], oneHand[j]
+				if a.BaseItem.InstanceID == b.BaseItem.InstanceID {
+					continue
+				}
+				if a.BaseItem.ItemID == b.BaseItem.ItemID && a.BaseItem.Unique == 1 {
+					continue
+				}
+
+				if isSpellDW {
+					mh, oh := orderCanonical(a, b)
+					combos = append(combos, map[int]upgrades.UpgradedItem{
+						wowthing.SlotMainHand: mh,
+						wowthing.SlotOffHand:  oh,
+					})
+					continue
+				}
+
+				sameSpeedAndEnchant := a.BaseItem.SubclassID == b.BaseItem.SubclassID &&
+					sameIntSlice(a.BaseItem.EnchantmentIDs, b.BaseItem.EnchantmentIDs)
+				if sameSpeedAndEnchant {
+					if a.TargetItemLvl != b.TargetItemLvl {
+						mh, oh := orderCanonical(a, b)
+						combos = append(combos, map[int]upgrades.UpgradedItem{
+							wowthing.SlotMainHand: mh,
+							wowthing.SlotOffHand:  oh,
+						})
+						continue
+					}
+					if a.BaseItem.ItemID == b.BaseItem.ItemID &&
+						sameIntSlice(a.BaseItem.GemIDs, b.BaseItem.GemIDs) &&
+						sameIntSlice(a.BaseItem.CraftedStats, b.BaseItem.CraftedStats) {
+						mh, oh := orderCanonical(a, b)
+						combos = append(combos, map[int]upgrades.UpgradedItem{
+							wowthing.SlotMainHand: mh,
+							wowthing.SlotOffHand:  oh,
+						})
+						continue
+					}
+				}
+
+				// Different enchants, weapon speeds, or equal-ilvl distinct melee weapons: evaluate both hands.
+				combos = append(combos,
+					map[int]upgrades.UpgradedItem{
+						wowthing.SlotMainHand: a,
+						wowthing.SlotOffHand:  b,
+					},
+					map[int]upgrades.UpgradedItem{
+						wowthing.SlotMainHand: b,
+						wowthing.SlotOffHand:  a,
+					},
+				)
+			}
+		}
 	}
 
-	return combos
+	return deduplicateSlotCombos(
+		combos,
+		[]int{wowthing.SlotMainHand, wowthing.SlotOffHand},
+		map[int]string{wowthing.SlotMainHand: eqMH, wowthing.SlotOffHand: eqOH},
+		map[int]string{wowthing.SlotMainHand: pinMH, wowthing.SlotOffHand: pinOH},
+		false,
+	)
+}
+
+func weaponMaxCopies(rules SpecWeaponRules) int {
+	if rules.DualWield || rules.DualWield2H {
+		return 2
+	}
+	return 1
+}
+
+// deduplicateSlotCombos collapses pairs/combos that generate the exact same SimC item lines and
+// upgrade/crest costs (for example, equipping an identical bag copy of Spirit-Reaver 292 instead of
+// the already-equipped off-hand Spirit-Reaver 292). Among equivalent combos, it strictly prefers:
+// 1. Combos matching active user pins
+// 2. Combos keeping currently equipped items in their current slots
+// 3. Combos keeping currently equipped items in either slot
+// 4. Lower total gold cost
+func deduplicateSlotCombos(
+	combos []map[int]upgrades.UpgradedItem,
+	slots []int,
+	eqIDs map[int]string,
+	pinIDs map[int]string,
+	unordered bool,
+) []map[int]upgrades.UpgradedItem {
+	if len(combos) <= 1 {
+		return combos
+	}
+	bestIdxByKey := make(map[string]int, len(combos))
+	order := make([]string, 0, len(combos))
+	for i, c := range combos {
+		key := comboEquivalenceKey(c, slots, unordered)
+		if prevIdx, exists := bestIdxByKey[key]; !exists {
+			bestIdxByKey[key] = i
+			order = append(order, key)
+		} else if isBetterEquivalentCombo(c, combos[prevIdx], slots, eqIDs, pinIDs, unordered) {
+			bestIdxByKey[key] = i
+		}
+	}
+	if len(order) == len(combos) {
+		return combos
+	}
+	out := make([]map[int]upgrades.UpgradedItem, 0, len(order))
+	for _, key := range order {
+		out = append(out, combos[bestIdxByKey[key]])
+	}
+	return out
+}
+
+func comboEquivalenceKey(m map[int]upgrades.UpgradedItem, slots []int, unordered bool) string {
+	parts := make([]string, 0, len(slots))
+	canonicalSlot := ""
+	if unordered && len(slots) > 0 {
+		canonicalSlot = wowthing.SlotName(slots[0])
+	}
+	for _, s := range slots {
+		u, ok := m[s]
+		if !ok {
+			if !unordered {
+				parts = append(parts, "-")
+			}
+			continue
+		}
+		slotKey := wowthing.SlotName(s)
+		if unordered && canonicalSlot != "" {
+			slotKey = canonicalSlot
+		}
+		var b strings.Builder
+		b.WriteString(formatUpgradedItemLine(slotKey, u))
+		b.WriteString("|ilvl=")
+		b.WriteString(strconv.Itoa(u.TargetItemLvl))
+		if u.Catalyzed {
+			b.WriteString("|cat=1")
+		}
+		if u.CrestCost > 0 {
+			b.WriteString("|c=")
+			b.WriteString(strconv.Itoa(u.CrestCurrency))
+			b.WriteByte(':')
+			b.WriteString(strconv.Itoa(u.CrestCost))
+		}
+		for _, bs := range u.BootstrapSteps {
+			b.WriteString("|b=")
+			b.WriteString(strconv.Itoa(bs.CrestCurrency))
+			b.WriteByte(':')
+			b.WriteString(strconv.Itoa(bs.CrestCost))
+			b.WriteByte(':')
+			b.WriteString(strconv.Itoa(bs.ItemID))
+			b.WriteByte(':')
+			b.WriteString(strconv.Itoa(bs.ToRank))
+		}
+		parts = append(parts, b.String())
+	}
+	if unordered {
+		sort.Strings(parts)
+	}
+	return strings.Join(parts, "||")
+}
+
+func isBetterEquivalentCombo(
+	cand, best map[int]upgrades.UpgradedItem,
+	slots []int,
+	eqIDs map[int]string,
+	pinIDs map[int]string,
+	unordered bool,
+) bool {
+	scoreCombo := func(m map[int]upgrades.UpgradedItem) (pinMatches, exactEq, anyEq int, gold int64, instKey string) {
+		var ids []string
+		for _, s := range slots {
+			u, ok := m[s]
+			if !ok {
+				ids = append(ids, "")
+				continue
+			}
+			id := u.BaseItem.InstanceID
+			ids = append(ids, id)
+			gold += u.TotalGoldCost()
+			if id == "" {
+				continue
+			}
+			if unordered {
+				for _, pid := range pinIDs {
+					if pid != "" && id == pid {
+						pinMatches++
+						break
+					}
+				}
+			} else if pid := pinIDs[s]; pid != "" && id == pid {
+				pinMatches++
+			}
+			if eq := eqIDs[s]; eq != "" && id == eq {
+				exactEq++
+			}
+			for _, eq := range eqIDs {
+				if eq != "" && id == eq {
+					anyEq++
+					break
+				}
+			}
+		}
+		instKey = strings.Join(ids, "|")
+		return
+	}
+
+	cPin, cExactEq, cAnyEq, cGold, cInst := scoreCombo(cand)
+	bPin, bExactEq, bAnyEq, bGold, bInst := scoreCombo(best)
+	if cPin != bPin {
+		return cPin > bPin
+	}
+	if cExactEq != bExactEq {
+		return cExactEq > bExactEq
+	}
+	if cAnyEq != bAnyEq {
+		return cAnyEq > bAnyEq
+	}
+	if cGold != bGold {
+		return cGold < bGold
+	}
+	return cInst < bInst
 }
 
 func weaponComboDPS(m map[int]upgrades.UpgradedItem, variantDPS map[string]float64) float64 {
@@ -2238,6 +2500,19 @@ func pruneDominatedVariants(pool []upgrades.UpgradedItem, deduplicateByItemID bo
 }
 
 func pruneDominatedVariantsWithGold(pool []upgrades.UpgradedItem, deduplicateByItemID bool, preserveZeroGold bool) []upgrades.UpgradedItem {
+	maxCopies := 0
+	if deduplicateByItemID {
+		maxCopies = 1
+	}
+	return pruneDominatedVariantsMaxCopies(pool, maxCopies, preserveZeroGold)
+}
+
+// pruneDominatedVariantsMaxCopies removes mathematically dominated upgrade variants:
+// 1. Collapses multiple 0-crest variants per (InstanceID, Catalyzed) to the highest 0-crest ilvl.
+// 2. When maxCopies >= 1 (1 for single slots / unique items / non-DW weapons; 2 for dual-wield
+//    weapons and non-unique rings), drops any copy dominated by >= maxCopies distinct physical
+//    items with identical enchants/gems/crafted stats (or by a strictly better variant of itself).
+func pruneDominatedVariantsMaxCopies(pool []upgrades.UpgradedItem, maxCopies int, preserveZeroGold bool) []upgrades.UpgradedItem {
 	if len(pool) <= 1 {
 		return pool
 	}
@@ -2285,14 +2560,16 @@ func pruneDominatedVariantsWithGold(pool []upgrades.UpgradedItem, deduplicateByI
 		return stage1[i].TotalCrestCost() < stage1[j].TotalCrestCost()
 	})
 
-	if !deduplicateByItemID {
+	if maxCopies <= 0 {
 		return stage1
 	}
 
-	// Step 2: Eliminate strictly dominated duplicate ItemID copies (same enchants, gems, crafted stats, catalyst state).
+	// Step 2: Eliminate strictly dominated duplicate ItemID copies (same enchants, gems, crafted stats, catalyst state)
+	// once at least maxCopies distinct physical items dominate the candidate.
 	out := make([]upgrades.UpgradedItem, 0, len(stage1))
 	for i, cand := range stage1 {
 		dominated := false
+		var domInstances map[string]bool
 		for j, other := range stage1 {
 			if i == j {
 				continue
@@ -2305,6 +2582,10 @@ func pruneDominatedVariantsWithGold(pool []upgrades.UpgradedItem, deduplicateByI
 			if cand.HasBootstrap() != other.HasBootstrap() {
 				continue
 			}
+			// Never prune across different crest currencies when other consumes crests.
+			if other.TotalCrestCost() > 0 && other.CrestCurrency != cand.CrestCurrency {
+				continue
+			}
 			// Never prune across different enchants, gems, or crafted secondary stats.
 			if !sameIntSlice(cand.BaseItem.EnchantmentIDs, other.BaseItem.EnchantmentIDs) ||
 				!sameIntSlice(cand.BaseItem.GemIDs, other.BaseItem.GemIDs) ||
@@ -2315,23 +2596,44 @@ func pruneDominatedVariantsWithGold(pool []upgrades.UpgradedItem, deduplicateByI
 			if preserveZeroGold && cand.TotalGoldCost() == 0 && other.TotalGoldCost() > 0 {
 				continue
 			}
-			// If other is strictly higher ilvl with <= crest cost, cand is dominated.
-			if other.TargetItemLvl > cand.TargetItemLvl && other.TotalCrestCost() <= cand.TotalCrestCost() {
+			otherDominates := false
+			// Strictly higher ilvl with <= crest cost, or equal ilvl with strictly lower crest cost.
+			if (other.TargetItemLvl > cand.TargetItemLvl && other.TotalCrestCost() <= cand.TotalCrestCost()) ||
+				(other.TargetItemLvl == cand.TargetItemLvl && other.TotalCrestCost() < cand.TotalCrestCost()) {
+				otherDominates = true
+			} else if other.TargetItemLvl == cand.TargetItemLvl && other.TotalCrestCost() == cand.TotalCrestCost() {
+				// Equal ilvl and equal crest cost: prefer equipped over bag (or lower gold cost / earlier index).
+				if other.BaseItem.Source == "equipped" && cand.BaseItem.Source != "equipped" {
+					otherDominates = true
+				} else if other.BaseItem.Source == cand.BaseItem.Source {
+					if other.TotalGoldCost() < cand.TotalGoldCost() || (other.TotalGoldCost() == cand.TotalGoldCost() && j < i) {
+						otherDominates = true
+					}
+				}
+			}
+			if !otherDominates {
+				continue
+			}
+			// If a better variant of the same physical item dominates cand, drop cand immediately.
+			if cand.BaseItem.InstanceID != "" && other.BaseItem.InstanceID == cand.BaseItem.InstanceID {
 				dominated = true
 				break
 			}
-			// If equal ilvl and equal crest cost, prefer equipped over bag (or lower gold cost / lower index).
-			if other.TargetItemLvl == cand.TargetItemLvl && other.TotalCrestCost() == cand.TotalCrestCost() {
-				if other.BaseItem.Source == "equipped" && cand.BaseItem.Source != "equipped" {
-					dominated = true
-					break
-				}
-				if other.BaseItem.Source == cand.BaseItem.Source {
-					if other.TotalGoldCost() < cand.TotalGoldCost() || (other.TotalGoldCost() == cand.TotalGoldCost() && j < i) {
-						dominated = true
-						break
-					}
-				}
+			if maxCopies == 1 {
+				dominated = true
+				break
+			}
+			if domInstances == nil {
+				domInstances = make(map[string]bool, maxCopies)
+			}
+			domKey := other.BaseItem.InstanceID
+			if domKey == "" {
+				domKey = "#" + strconv.Itoa(j)
+			}
+			domInstances[domKey] = true
+			if len(domInstances) >= maxCopies {
+				dominated = true
+				break
 			}
 		}
 		if !dominated {
@@ -2342,7 +2644,7 @@ func pruneDominatedVariantsWithGold(pool []upgrades.UpgradedItem, deduplicateByI
 }
 
 // pruneRingVariants collapses dominated 0-crest ranks AND removes dominated duplicate ItemID copies
-// of Unique-Equipped rings while keeping crafted/dual-equipped ring pairs intact.
+// of Unique-Equipped rings (max 1) and non-unique rings (max 2) while keeping dual-equipped ring pairs intact.
 func pruneRingVariants(pool []upgrades.UpgradedItem, eq1, eq2 wowthing.GearItem) []upgrades.UpgradedItem {
 	return pruneRingVariantsWithGold(pool, eq1, eq2, false)
 }
@@ -2360,8 +2662,8 @@ func pruneRingVariantsWithGold(pool []upgrades.UpgradedItem, eq1, eq2 wowthing.G
 		}
 	}
 	out := make([]upgrades.UpgradedItem, 0, len(pool))
-	out = append(out, pruneDominatedVariantsWithGold(uniquePool, true, preserveZeroGold)...)
-	out = append(out, pruneDominatedVariantsWithGold(multiPool, false, preserveZeroGold)...)
+	out = append(out, pruneDominatedVariantsMaxCopies(uniquePool, 1, preserveZeroGold)...)
+	out = append(out, pruneDominatedVariantsMaxCopies(multiPool, 2, preserveZeroGold)...)
 	return out
 }
 

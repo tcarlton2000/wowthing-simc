@@ -426,6 +426,11 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 			"SimulationCraft does not support DungeonSlice for Tank specs (causes inaccurate results or simc crashes). Choose Patchwerk, HecticAddCleave, or CleaveAdd instead.")
 		return
 	}
+	if settings.Engine != "qe-live" && req.Character.ClassID == 12 && settings.FightStyle == "DungeonSlice" && !settings.EnableDungeonSlice {
+		writeError(w, http.StatusBadRequest, "UNSUPPORTED_FIGHT_STYLE",
+			"SimulationCraft disables DungeonSlice by default for Demon Hunter because the DH APL is not tuned for it. Switch to HecticAddCleave or Patchwerk, or enable Force DungeonSlice (enable_dungeon_slice=1).")
+		return
+	}
 	settingsBytes, _ := json.Marshal(settings)
 
 	maxCombos := req.MaxCombinations

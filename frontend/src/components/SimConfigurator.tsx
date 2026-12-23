@@ -82,6 +82,7 @@ function ClampedNumberInput({
 
 interface SimConfiguratorProps {
   characterRole?: string;
+  characterClassId?: number;
   mode: UpgradeMode;
   settings: SimSettings;
   catalyst?: CatalystOptions;
@@ -124,6 +125,7 @@ const FIGHT_STYLES = [
 
 export function SimConfigurator({
   characterRole,
+  characterClassId,
   mode,
   settings,
   catalyst = DEFAULT_CATALYST,
@@ -177,6 +179,8 @@ export function SimConfigurator({
   };
   const isDungeonSlice = settings.fightStyle === 'DungeonSlice';
   const unsupportedTankDungeonSlice = !isQE && characterRole === 'tank' && isDungeonSlice;
+  const isDemonHunterDungeonSlice = !isQE && characterRole !== 'tank' && characterClassId === 12 && isDungeonSlice;
+  const blockedDemonHunterDungeonSlice = isDemonHunterDungeonSlice && !settings.enableDungeonSlice;
   const engineReady = isQE ? qeAvailable : simcAvailable;
 
   const activeBuffCount = [
@@ -466,7 +470,7 @@ export function SimConfigurator({
             </div>
           </div>
 
-          {isDungeonSlice && !unsupportedTankDungeonSlice && (
+          {isDungeonSlice && !unsupportedTankDungeonSlice && !isDemonHunterDungeonSlice && (
             <div className="banner info" style={{ marginTop: 10 }}>
               <strong>DungeonSlice runtime note:</strong> Multi-pull dungeon routes have higher
               variance than Patchwerk and can take 10–30 minutes locally at 0.2% target error
@@ -568,6 +572,40 @@ export function SimConfigurator({
         </div>
       )}
 
+      {isDemonHunterDungeonSlice && (
+        <div className="banner warn">
+          <p role="status" style={{ margin: '0 0 8px' }}>
+            SimulationCraft disables <strong>DungeonSlice</strong> by default for Demon Hunter (the DH
+            APL is not tuned for it, so results may be inaccurate).
+          </p>
+          <div className="actions-bar" style={{ marginBottom: 8 }}>
+            <button
+              type="button"
+              style={{ padding: '4px 10px' }}
+              onClick={() => handleFightStyleChange('HecticAddCleave')}
+            >
+              Switch to HecticAddCleave (M+ AoE)
+            </button>
+            <button
+              type="button"
+              style={{ padding: '4px 10px' }}
+              onClick={() => handleFightStyleChange('Patchwerk')}
+            >
+              Switch to Patchwerk
+            </button>
+          </div>
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              disabled={disabled}
+              checked={Boolean(settings.enableDungeonSlice)}
+              onChange={(e) => update('enableDungeonSlice', e.target.checked)}
+            />
+            Force enable DungeonSlice anyway (<code>enable_dungeon_slice=1</code>)
+          </label>
+        </div>
+      )}
+
       {isQE && !qeAvailable && (
         <div id="sim-engine-warn" className="banner warn" role="status">
           Local QE Live healing engine is unavailable on the backend. Run{' '}
@@ -592,7 +630,7 @@ export function SimConfigurator({
         <button
           type="button"
           className="primary"
-          disabled={disabled || running || !engineReady || unsupportedTankDungeonSlice}
+          disabled={disabled || running || !engineReady || unsupportedTankDungeonSlice || blockedDemonHunterDungeonSlice}
           aria-describedby={error ? 'sim-run-error' : !engineReady ? 'sim-engine-warn' : undefined}
           onClick={onRunSim}
         >

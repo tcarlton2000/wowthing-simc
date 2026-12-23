@@ -540,6 +540,7 @@ export function App() {
 
               <SimConfigurator
                 characterRole={selectedChar.role}
+                characterClassId={selectedChar.classId}
                 mode={upgradeMode}
                 settings={simSettings}
                 catalyst={catalystOptions}

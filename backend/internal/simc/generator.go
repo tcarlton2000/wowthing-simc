@@ -14,8 +14,9 @@ import (
 type SimSettings struct {
 	Engine          string  `json:"engine,omitempty"`      // "simc" (default) or "qe-live" (healing)
 	ContentType     string  `json:"contentType,omitempty"` // "Raid" or "Dungeon" (for qe-live)
-	FightStyle      string  `json:"fightStyle"`            // Patchwerk, DungeonSlice, HecticAddCleave, CleaveAdd, LightMovement, HeavyMovement
-	Targets         int     `json:"targets"`               // 1..20
+	FightStyle         string  `json:"fightStyle"`                   // Patchwerk, DungeonSlice, HecticAddCleave, CleaveAdd, LightMovement, HeavyMovement
+	EnableDungeonSlice bool    `json:"enableDungeonSlice,omitempty"` // Force enable_dungeon_slice=1 for classes where SimC disables DungeonSlice by default (e.g. Demon Hunter)
+	Targets            int     `json:"targets"`                      // 1..20
 	DurationSec    int     `json:"durationSec"`    // e.g. 300
 	TargetError    float64 `json:"targetError"`    // e.g. 0.2
 	Iterations     int     `json:"iterations"`     // optional override if > 0
@@ -352,6 +353,9 @@ func GenerateProfilesetSimc(
 	var b strings.Builder
 
 	b.WriteString(fmt.Sprintf("fight_style=%s\n", s.FightStyle))
+	if s.FightStyle == "DungeonSlice" && s.EnableDungeonSlice {
+		b.WriteString("enable_dungeon_slice=1\n")
+	}
 	b.WriteString(fmt.Sprintf("desired_targets=%d\n", s.Targets))
 	b.WriteString(fmt.Sprintf("max_time=%d\n", s.DurationSec))
 	if threads > 0 {
