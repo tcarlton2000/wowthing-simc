@@ -886,6 +886,8 @@ describe('Batch 3 UX & accessibility regressions', () => {
       />
     );
 
+    expect(screen.getByRole('columnheader', { name: 'Date' })).toBeInTheDocument();
+    expect(document.querySelectorAll('time')).toHaveLength(10);
     expect(screen.getByText('Hero1')).toBeInTheDocument();
     expect(screen.getByText('Hero10')).toBeInTheDocument();
     expect(screen.queryByText('Hero11')).not.toBeInTheDocument();
@@ -901,6 +903,7 @@ describe('Batch 3 UX & accessibility regressions', () => {
 
     // Switching page size to 25 resets to page 1 and displays all 12 rows.
     fireEvent.change(screen.getByLabelText(/Per page/i), { target: { value: '25' } });
+    expect(document.querySelectorAll('time')).toHaveLength(12);
     expect(screen.getByText('Hero1')).toBeInTheDocument();
     expect(screen.getByText('Hero12')).toBeInTheDocument();
     unmount();

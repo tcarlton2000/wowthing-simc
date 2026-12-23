@@ -47,6 +47,19 @@ export function formatRelativeTime(unixSec: number, nowSec: number = Math.floor(
 }
 
 /**
+ * Formats a Unix timestamp (seconds) as a compact local date and time (e.g. "Dec 23, 1:49 PM").
+ */
+export function formatShortDateTime(unixSec?: number): string {
+  if (!unixSec || unixSec <= 0) return '—';
+  return new Date(unixSec * 1000).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+/**
  * Builds a descriptive tooltip string with exact local date/time(s) for a character's sync sources.
  */
 export function formatCharacterUpdateTooltip(ch: CharacterProfile): string | undefined {

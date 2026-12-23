@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import type { CharacterProfile, GearSwap, OptimizationResult, RankedLoadout, SimJob } from '../types/api';
+import { formatShortDateTime } from '../utils/time';
 
 const UNIQUE_SPEC_TO_CLASS_ID: Record<string, number> = {
   arms: 1,
@@ -647,6 +648,7 @@ export function SimResults({
                   <th scope="col">Mode</th>
                   <th scope="col">Status</th>
                   <th scope="col">Combos</th>
+                  <th scope="col">Date</th>
                   <th scope="col">
                     <span className="sr-only">Actions</span>
                   </th>
@@ -657,6 +659,7 @@ export function SimResults({
                   const isViewed = job?.id === h.id;
                   const shortId = h.id.slice(0, 6);
                   const classId = resolveJobClassId(h, characters);
+                  const runTimestamp = h.completedAt && h.completedAt > 0 ? h.completedAt : h.createdAt;
                   return (
                     <tr
                       key={h.id}
@@ -672,6 +675,18 @@ export function SimResults({
                       <td>{h.upgradeMode}</td>
                       <td>{h.status}</td>
                       <td>{h.totalCombinations}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {runTimestamp > 0 ? (
+                          <time
+                            dateTime={new Date(runTimestamp * 1000).toISOString()}
+                            title={new Date(runTimestamp * 1000).toLocaleString()}
+                          >
+                            {formatShortDateTime(runTimestamp)}
+                          </time>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
                       <td>
                         <button
                           type="button"
