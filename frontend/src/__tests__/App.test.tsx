@@ -1164,7 +1164,7 @@ describe('Batch 3 UX & accessibility regressions', () => {
     );
 
     expect(
-      screen.queryByLabelText(/Prioritize tier-appearance armor pieces for crest spending/i)
+      screen.queryByLabelText(/Tier appearances first/i)
     ).not.toBeInTheDocument();
 
     rerender(
@@ -1183,7 +1183,7 @@ describe('Batch 3 UX & accessibility regressions', () => {
       />
     );
 
-    const toggle = screen.getByLabelText(/Prioritize tier-appearance armor pieces for crest spending/i);
+    const toggle = screen.getByLabelText(/Tier appearances first/i);
     fireEvent.click(toggle);
     expect(onTierAppearanceChange).toHaveBeenCalledWith({ enabled: true, tracks: ['Hero'] });
 
@@ -1220,7 +1220,7 @@ describe('Batch 3 UX & accessibility regressions', () => {
     });
 
     const catAppearanceToggle = screen.getByLabelText(
-      /Also catalyze eligible armor pieces for tier appearances/i
+      /Catalyze leftover charges for missing appearances/i
     );
     fireEvent.click(catAppearanceToggle);
     expect(onTierAppearanceChange).toHaveBeenCalledWith({
@@ -1233,9 +1233,10 @@ describe('Batch 3 UX & accessibility regressions', () => {
     );
   });
 
-  it('renders standalone Bag Fodder Crest Priority controls and proactive fodder shopping-list badges', () => {
+  it('renders unified Crest Spending Strategy presets, hold-until-9/9 auto-strict toggle, and proactive fodder badges', () => {
     const onTierAppearanceChange = vi.fn();
     const onBagFodderChange = vi.fn();
+    const onCatalystChange = vi.fn();
     const baseSettings = {
       engine: 'simc' as const,
       contentType: 'Raid' as const,
@@ -1278,9 +1279,47 @@ describe('Batch 3 UX & accessibility regressions', () => {
         onRunSim={vi.fn()}
       />
     );
-    expect(screen.queryByLabelText(/Long-Term Crest-Saving Strategy/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Bag Fodder Priority/i)).not.toBeInTheDocument();
 
-    // Shown in all-currency mode; selecting Strict keeps Tier Appearance Priority enabled (composable).
+    // Shown in all-currency mode: clicking "Hero Appearances + Fodder First" preset configures everything in 1 click!
+    rerender(
+      <SimConfigurator
+        characterRole="dps"
+        characterClassId={1}
+        mode="all-currency"
+        settings={baseSettings}
+        catalyst={{ enabled: false, minTrack: 'Hero', maxCharges: 0, allowedSlots: [1, 3, 5, 10, 7] }}
+        availableCatalystCharges={4}
+        tierAppearance={{ enabled: false, tracks: ['Hero'] }}
+        bagFodder={{ mode: 'off', proactiveLeftovers: false }}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        onCatalystChange={onCatalystChange}
+        onTierAppearanceChange={onTierAppearanceChange}
+        onBagFodderChange={onBagFodderChange}
+        onRunSim={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Hero Appearances + Fodder First' }));
+    expect(onTierAppearanceChange).toHaveBeenCalledWith({
+      enabled: true,
+      tracks: ['Hero'],
+      catalyzeForAppearances: true,
+    });
+    expect(onBagFodderChange).toHaveBeenCalledWith({
+      mode: 'strict',
+      proactiveLeftovers: false,
+      holdFullPriceUntilAll9: true,
+    });
+    expect(onCatalystChange).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, maxCharges: 4 })
+    );
+
+    // Even when Bag Fodder is "off", checking "Hold full-price upgrades until all 9/9 can finish"
+    // under Tier Appearances is visible and automatically enables strict mode!
+    onBagFodderChange.mockClear();
     rerender(
       <SimConfigurator
         characterRole="dps"
@@ -1288,7 +1327,7 @@ describe('Batch 3 UX & accessibility regressions', () => {
         mode="all-currency"
         settings={baseSettings}
         tierAppearance={{ enabled: true, tracks: ['Hero'] }}
-        bagFodder={{ mode: 'off', proactiveLeftovers: false }}
+        bagFodder={{ mode: 'off', proactiveLeftovers: false, holdFullPriceUntilAll9: false }}
         simcAvailable={true}
         running={false}
         onModeChange={vi.fn()}
@@ -1298,16 +1337,19 @@ describe('Batch 3 UX & accessibility regressions', () => {
         onRunSim={vi.fn()}
       />
     );
-    const select = screen.getByLabelText(/Long-Term Crest-Saving Strategy/i);
-    fireEvent.change(select, { target: { value: 'strict' } });
+    const holdAll9Cb = screen.getByLabelText(
+      /Hold full-price upgrades \(without bag fodder\) until all 9\/9 can finish/i
+    );
+    fireEvent.click(holdAll9Cb);
     expect(onBagFodderChange).toHaveBeenCalledWith({
       mode: 'strict',
       proactiveLeftovers: false,
-      holdFullPriceUntilAll9: false,
+      holdFullPriceUntilAll9: true,
     });
-    expect(onTierAppearanceChange).not.toHaveBeenCalled();
 
-    // Strict mode + Tier Appearance Priority reveals both holdFullPriceUntilAll9 and proactiveLeftovers checkboxes.
+    // Switching Bag Fodder Priority to strict keeps Tier Appearance enabled and exposes proactive leftovers checkbox.
+    onBagFodderChange.mockClear();
+    onTierAppearanceChange.mockClear();
     rerender(
       <SimConfigurator
         characterRole="dps"
@@ -1325,17 +1367,16 @@ describe('Batch 3 UX & accessibility regressions', () => {
         onRunSim={vi.fn()}
       />
     );
-    const holdAll9Cb = screen.getByLabelText(
-      /Only spend full-price crests \(without bag fodder\) if available crests can finish all 9\/9 appearance slots/i
-    );
-    fireEvent.click(holdAll9Cb);
+    const select = screen.getByLabelText(/Bag Fodder Priority/i);
+    fireEvent.change(select, { target: { value: 'prefer-savings' } });
     expect(onBagFodderChange).toHaveBeenCalledWith({
-      mode: 'strict',
+      mode: 'prefer-savings',
       proactiveLeftovers: false,
-      holdFullPriceUntilAll9: true,
+      holdFullPriceUntilAll9: false,
     });
+    expect(onTierAppearanceChange).not.toHaveBeenCalled();
 
-    const proactiveCb = screen.getByLabelText(/Also spend leftover lower-tier crests proactively on bag fodder/i);
+    const proactiveCb = screen.getByLabelText(/Also spend leftover lower-tier crests on bag fodder/i);
     fireEvent.click(proactiveCb);
     expect(onBagFodderChange).toHaveBeenCalledWith({
       mode: 'strict',

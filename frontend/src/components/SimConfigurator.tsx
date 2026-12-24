@@ -208,6 +208,125 @@ export function SimConfigurator({
           : false,
     });
   };
+  const enableCatalystIfNeeded = () => {
+    if (onCatalystChange && !catalyst.enabled) {
+      updateCatalyst({
+        enabled: true,
+        maxCharges:
+          catalyst.maxCharges > 0
+            ? catalyst.maxCharges
+            : Math.max(1, availableCatalystCharges),
+      });
+    }
+  };
+  const applyStrategyPreset = (preset: 'dps' | 'appearances' | 'appearances-fodder' | 'save-crests') => {
+    if (preset === 'dps') {
+      onTierAppearanceChange?.({
+        enabled: false,
+        tracks: activeTierAppearanceTracks,
+        catalyzeForAppearances: false,
+      });
+      onBagFodderChange?.({
+        mode: 'off',
+        proactiveLeftovers: false,
+        holdFullPriceUntilAll9: false,
+      });
+      return;
+    }
+    if (preset === 'appearances') {
+      onTierAppearanceChange?.({
+        enabled: true,
+        tracks: ['Hero'],
+        catalyzeForAppearances: true,
+      });
+      onBagFodderChange?.({
+        mode: 'off',
+        proactiveLeftovers: false,
+        holdFullPriceUntilAll9: false,
+      });
+      enableCatalystIfNeeded();
+      return;
+    }
+    if (preset === 'appearances-fodder') {
+      onTierAppearanceChange?.({
+        enabled: true,
+        tracks: ['Hero'],
+        catalyzeForAppearances: true,
+      });
+      onBagFodderChange?.({
+        mode: 'strict',
+        proactiveLeftovers: false,
+        holdFullPriceUntilAll9: true,
+      });
+      enableCatalystIfNeeded();
+      return;
+    }
+    onTierAppearanceChange?.({
+      enabled: false,
+      tracks: activeTierAppearanceTracks,
+      catalyzeForAppearances: false,
+    });
+    onBagFodderChange?.({
+      mode: 'strict',
+      proactiveLeftovers: true,
+      holdFullPriceUntilAll9: false,
+    });
+  };
+
+  const isHeroOnlyTracks =
+    activeTierAppearanceTracks.length === 1 && activeTierAppearanceTracks[0] === 'Hero';
+  const activeStrategyPreset: 'dps' | 'appearances' | 'appearances-fodder' | 'save-crests' | null =
+    !tierAppearance.enabled && bagFodder.mode === 'off'
+      ? 'dps'
+      : tierAppearance.enabled &&
+          isHeroOnlyTracks &&
+          Boolean(tierAppearance.catalyzeForAppearances) &&
+          bagFodder.mode === 'off'
+        ? 'appearances'
+        : tierAppearance.enabled &&
+            isHeroOnlyTracks &&
+            Boolean(tierAppearance.catalyzeForAppearances) &&
+            bagFodder.mode === 'strict' &&
+            Boolean(bagFodder.holdFullPriceUntilAll9) &&
+            !bagFodder.proactiveLeftovers
+          ? 'appearances-fodder'
+          : !tierAppearance.enabled &&
+              bagFodder.mode === 'strict' &&
+              Boolean(bagFodder.proactiveLeftovers)
+            ? 'save-crests'
+            : null;
+
+  const strategySummaryParts: string[] = [];
+  if (tierAppearance.enabled) {
+    strategySummaryParts.push(
+      `Crests focus on ${activeTierAppearanceTracks.join('/')} armor (9 slots to 6/6) before weapons & jewelry`
+    );
+  }
+  if (bagFodder.mode === 'strict') {
+    if (tierAppearance.enabled && bagFodder.holdFullPriceUntilAll9) {
+      strategySummaryParts.push(
+        'only upgrades fodder-discounted or capped slots unless all 9/9 can finish'
+      );
+    } else {
+      strategySummaryParts.push(
+        'upgrades fodder-discounted & capped slots before full-price slots'
+      );
+    }
+  } else if (bagFodder.mode === 'prefer-savings') {
+    strategySummaryParts.push('maximizes higher-tier crests saved via bag/2H fodder, then DPS/HPS');
+  } else if (bagFodder.mode === 'proactive') {
+    strategySummaryParts.push('spends leftover lower-tier crests on bag fodder for future drops');
+  }
+  if ((bagFodder.mode === 'strict' || bagFodder.mode === 'prefer-savings') && bagFodder.proactiveLeftovers) {
+    strategySummaryParts.push('spends leftover lower crests proactively on bag fodder');
+  }
+  if (tierAppearance.enabled && tierAppearance.catalyzeForAppearances) {
+    strategySummaryParts.push('catalyzes leftover charges for missing appearances after 4-piece');
+  }
+  const strategySummary =
+    strategySummaryParts.length > 0
+      ? `${strategySummaryParts.join('; ')}.`
+      : 'Spends crests freely across all slots for maximum DPS/HPS (automatically uses bag fodder when it helps).';
   const toggleTierAppearanceTrack = (track: UpgradeTrackName) => {
     if (!onTierAppearanceChange) return;
     const exists = activeTierAppearanceTracks.includes(track);
@@ -312,181 +431,172 @@ export function SimConfigurator({
         </label>
       </div>
 
-      {onTierAppearanceChange && mode === 'all-currency' && (
-        <div style={{ marginTop: 14 }}>
-          <h3>Tier Appearance Currency Priority</h3>
-          <label className="checkbox-label" style={{ marginBottom: 8 }}>
-            <input
-              type="checkbox"
-              checked={tierAppearance.enabled}
-              disabled={disabled}
-              onChange={(e) => {
-                updateTierAppearance({
-                  enabled: e.target.checked,
-                  tracks: activeTierAppearanceTracks,
-                });
-              }}
-            />
-            <span>
-              Prioritize tier-appearance armor pieces for crest spending (until all 9 armor slots reach 6/6)
-            </span>
-          </label>
-          <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
-            Restricts crest upgrades to non-crafted seasonal armor (Head, Shoulders, Back, Chest, Wrist,
-            Hands, Waist, Legs, Feet) on the selected track(s) until all 9 armor slots reach 6/6. Free
-            (0-crest) upgrades remain allowed everywhere, and remaining crests unlock for weapons,
-            jewelry, trinkets, and other tracks once all 9 armor slots are maxed.
-          </p>
+      {(onTierAppearanceChange || onBagFodderChange) && mode === 'all-currency' && (
+        <div className="strategy-panel">
+          <h3>Crest Spending Strategy</h3>
 
-          {tierAppearance.enabled && (
-            <>
-              <fieldset className="field" style={{ border: 0, padding: 0, margin: '0 0 10px 0' }}>
-                <legend style={{ fontSize: '0.82rem', color: 'var(--muted)', fontWeight: 600, padding: 0 }}>
-                  Allowed Tracks for Tier Appearance Upgrades (min 1)
-                </legend>
-                <div className="checkbox-grid" style={{ marginTop: 4 }}>
-                  {UPGRADE_TRACK_OPTIONS.map((track) => {
-                    const isChecked = activeTierAppearanceTracks.includes(track);
-                    const isLastChecked = isChecked && activeTierAppearanceTracks.length === 1;
-                    return (
-                      <label key={track} className="checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          disabled={disabled || isLastChecked}
-                          onChange={() => toggleTierAppearanceTrack(track)}
-                        />
-                        {track}
-                      </label>
-                    );
-                  })}
-                </div>
-              </fieldset>
+          {onTierAppearanceChange && onBagFodderChange && (
+            <div className="preset-strip" role="group" aria-label="Crest spending presets">
+              <button
+                type="button"
+                className={`preset-btn ${activeStrategyPreset === 'dps' ? 'active' : ''}`}
+                aria-pressed={activeStrategyPreset === 'dps'}
+                disabled={disabled}
+                onClick={() => applyStrategyPreset('dps')}
+              >
+                Max DPS / HPS
+              </button>
+              <button
+                type="button"
+                className={`preset-btn ${activeStrategyPreset === 'appearances' ? 'active' : ''}`}
+                aria-pressed={activeStrategyPreset === 'appearances'}
+                disabled={disabled}
+                onClick={() => applyStrategyPreset('appearances')}
+              >
+                Hero Appearances
+              </button>
+              <button
+                type="button"
+                className={`preset-btn ${activeStrategyPreset === 'appearances-fodder' ? 'active' : ''}`}
+                aria-pressed={activeStrategyPreset === 'appearances-fodder'}
+                disabled={disabled}
+                onClick={() => applyStrategyPreset('appearances-fodder')}
+              >
+                Hero Appearances + Fodder First
+              </button>
+              <button
+                type="button"
+                className={`preset-btn ${activeStrategyPreset === 'save-crests' ? 'active' : ''}`}
+                aria-pressed={activeStrategyPreset === 'save-crests'}
+                disabled={disabled}
+                onClick={() => applyStrategyPreset('save-crests')}
+              >
+                Save Crests (Bag Fodder)
+              </button>
+            </div>
+          )}
 
-              <label className="checkbox-label" style={{ marginBottom: 4 }}>
+          {onTierAppearanceChange && (
+            <div>
+              <label className="checkbox-label">
                 <input
                   type="checkbox"
-                  checked={Boolean(tierAppearance.catalyzeForAppearances)}
+                  checked={tierAppearance.enabled}
                   disabled={disabled}
                   onChange={(e) => {
-                    const checked = e.target.checked;
-                    updateTierAppearance({ catalyzeForAppearances: checked });
-                    if (checked && onCatalystChange && !catalyst.enabled) {
-                      updateCatalyst({
-                        enabled: true,
-                        maxCharges:
-                          catalyst.maxCharges > 0
-                            ? catalyst.maxCharges
-                            : Math.max(1, availableCatalystCharges),
-                      });
-                    }
+                    updateTierAppearance({
+                      enabled: e.target.checked,
+                      tracks: activeTierAppearanceTracks,
+                    });
                   }}
                 />
                 <span>
-                  Also catalyze eligible armor pieces for tier appearances (secondary to 4-piece bonus)
+                  Tier appearances first{' '}
+                  <span className="small-muted">(9 armor slots to 6/6 before weapons &amp; jewelry)</span>
                 </span>
               </label>
-              <p className="small-muted" style={{ marginTop: 0, marginBottom: 10 }}>
-                Completes your 4-piece tier set bonus first, then spends any leftover Matrix Catalyst
-                charges on uncatalyzed armor pieces (all 9 armor slots, Veteran+) on your selected
-                track(s), prioritizing maxed 6/6 pieces.
-              </p>
-            </>
-          )}
-        </div>
-      )}
 
-      {onBagFodderChange && mode === 'all-currency' && (
-        <div style={{ marginTop: 14 }}>
-          <h3>Bag Fodder Crest Priority</h3>
-          <div className="field" style={{ marginBottom: 8 }}>
-            <label htmlFor="bag-fodder-mode">Long-Term Crest-Saving Strategy</label>
-            <select
-              id="bag-fodder-mode"
-              value={bagFodder.mode}
-              disabled={disabled}
-              onChange={(e) =>
-                updateBagFodder({ mode: e.target.value as BagFodderMode })
-              }
-            >
-              <option value="off">Off — Use bag fodder automatically when it improves DPS/HPS</option>
-              <option value="strict">Strict Priority — Discounted &amp; bag-fodder slots first</option>
-              <option value="prefer-savings">Prefer Crest Savings — Maximize higher-tier crests saved, then DPS/HPS</option>
-              <option value="proactive">Proactive Fodder Only — Spend leftover lower-tier crests on bag fodder</option>
-            </select>
-          </div>
-          <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
-            {bagFodder.mode === 'strict' && (
-              <>
-                Spends higher-tier crests only on slots already at the lower-track cap (e.g. 308 for
-                Hero) or discounted via bag fodder / 2H weapon fodder; full-price slots unlock only
-                once all discounted slots are maxed.
-                {tierAppearance.enabled &&
-                  ' Combined with Tier Appearance Priority: restricted to the 9 armor appearance slots.'}
-              </>
-            )}
-            {bagFodder.mode === 'prefer-savings' && (
-              <>
-                Evaluates all eligible slots, then picks the highest DPS/HPS among non-loss loadouts
-                that maximize higher-tier crests saved via bag fodder (including 2H weapon fodder).
-                {tierAppearance.enabled &&
-                  ' Combined with Tier Appearance Priority: restricted to the 9 armor appearance slots.'}
-              </>
-            )}
-            {bagFodder.mode === 'proactive' && (
-              <>
-                Runs normal DPS/HPS optimization, then spends leftover lower-tier crests (Champion,
-                Veteran, Adventurer) on unequipped bag fodder to raise slot watermarks toward 308 /
-                295 / 282 for future drops without changing equipped stats.
-                {tierAppearance.enabled &&
-                  ' Combined with Tier Appearance Priority: restricted to the 9 armor appearance slots.'}
-              </>
-            )}
-            {bagFodder.mode === 'off' && (
-              <>
-                Optional crest-saving strategy to prioritize slots with lower-track bag fodder or 2H
-                weapon fodder. Works on its own or combined with Tier Appearance Currency Priority.
-              </>
-            )}
+              {tierAppearance.enabled && (
+                <div className="strategy-suboptions">
+                  <fieldset className="strategy-track-row" style={{ border: 0, padding: 0, margin: 0 }}>
+                    <legend className="small-muted" style={{ fontWeight: 600, float: 'left', marginRight: 6, padding: 0 }}>
+                      Tracks:
+                    </legend>
+                    {UPGRADE_TRACK_OPTIONS.map((track) => {
+                      const isChecked = activeTierAppearanceTracks.includes(track);
+                      const isLastChecked = isChecked && activeTierAppearanceTracks.length === 1;
+                      return (
+                        <label key={track} className="checkbox-label">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            disabled={disabled || isLastChecked}
+                            onChange={() => toggleTierAppearanceTrack(track)}
+                          />
+                          {track}
+                        </label>
+                      );
+                    })}
+                  </fieldset>
+
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(tierAppearance.catalyzeForAppearances)}
+                      disabled={disabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        updateTierAppearance({ catalyzeForAppearances: checked });
+                        if (checked) {
+                          enableCatalystIfNeeded();
+                        }
+                      }}
+                    />
+                    <span>Catalyze leftover charges for missing appearances (after 4-piece)</span>
+                  </label>
+
+                  {onBagFodderChange && (
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={bagFodder.mode === 'strict' && Boolean(bagFodder.holdFullPriceUntilAll9)}
+                        disabled={disabled}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          updateBagFodder({
+                            mode: checked ? 'strict' : bagFodder.mode,
+                            holdFullPriceUntilAll9: checked,
+                          });
+                        }}
+                      />
+                      <span>Hold full-price upgrades (without bag fodder) until all 9/9 can finish</span>
+                    </label>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {onBagFodderChange && (
+            <div className={onTierAppearanceChange ? 'strategy-group' : undefined}>
+              <div className="form-row" style={{ alignItems: 'center' }}>
+                <div className="field" style={{ flex: '1 1 240px' }}>
+                  <label htmlFor="bag-fodder-mode">Bag Fodder Priority</label>
+                  <select
+                    id="bag-fodder-mode"
+                    value={bagFodder.mode}
+                    disabled={disabled}
+                    onChange={(e) =>
+                      updateBagFodder({ mode: e.target.value as BagFodderMode })
+                    }
+                  >
+                    <option value="off">Auto (DPS/HPS)</option>
+                    <option value="strict">Fodder &amp; Capped Slots First</option>
+                    <option value="prefer-savings">Maximize Higher-Tier Crests Saved</option>
+                    <option value="proactive">Proactive Leftovers Only</option>
+                  </select>
+                </div>
+              </div>
+
+              {(bagFodder.mode === 'strict' || bagFodder.mode === 'prefer-savings') && (
+                <label className="checkbox-label" style={{ marginTop: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bagFodder.proactiveLeftovers)}
+                    disabled={disabled}
+                    onChange={(e) =>
+                      updateBagFodder({ proactiveLeftovers: e.target.checked })
+                    }
+                  />
+                  <span>Also spend leftover lower-tier crests on bag fodder (for future drops)</span>
+                </label>
+              )}
+            </div>
+          )}
+
+          <p className="strategy-summary">
+            <strong>Active rule:</strong> {strategySummary}
           </p>
-
-          {bagFodder.mode === 'strict' && tierAppearance.enabled && (
-            <>
-              <label className="checkbox-label" style={{ marginBottom: 4 }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(bagFodder.holdFullPriceUntilAll9)}
-                  disabled={disabled}
-                  onChange={(e) =>
-                    updateBagFodder({ holdFullPriceUntilAll9: e.target.checked })
-                  }
-                />
-                <span>
-                  Only spend full-price crests (without bag fodder) if available crests can finish all 9/9 appearance slots
-                </span>
-              </label>
-              <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
-                Saves leftover crests instead of upgrading non-fodder slots at full price whenever
-                9/9 tier appearances cannot be completed yet with your current gear and crests.
-              </p>
-            </>
-          )}
-
-          {(bagFodder.mode === 'strict' || bagFodder.mode === 'prefer-savings') && (
-            <label className="checkbox-label" style={{ marginBottom: 8 }}>
-              <input
-                type="checkbox"
-                checked={Boolean(bagFodder.proactiveLeftovers)}
-                disabled={disabled}
-                onChange={(e) =>
-                  updateBagFodder({ proactiveLeftovers: e.target.checked })
-                }
-              />
-              <span>
-                Also spend leftover lower-tier crests proactively on bag fodder (for future drops &amp; slot caps)
-              </span>
-            </label>
-          )}
         </div>
       )}
 

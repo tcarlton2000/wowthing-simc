@@ -411,6 +411,68 @@ th {
   color: var(--muted);
 }
 
+.strategy-panel {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(26, 36, 52, 0.45);
+  padding: 12px 14px;
+}
+
+.strategy-panel h3 {
+  margin-top: 0;
+  margin-bottom: 8px;
+}
+
+.preset-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.preset-btn {
+  padding: 5px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border-radius: 999px;
+}
+
+.preset-btn.active {
+  border-color: var(--accent);
+  background: rgba(240, 180, 41, 0.14);
+  color: var(--text);
+}
+
+.strategy-group {
+  border-top: 1px solid rgba(42, 55, 79, 0.65);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+
+.strategy-suboptions {
+  margin: 6px 0 2px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.strategy-track-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.strategy-summary {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid rgba(42, 55, 79, 0.65);
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
 .checkbox-grid {
   display: flex;
   flex-wrap: wrap;
