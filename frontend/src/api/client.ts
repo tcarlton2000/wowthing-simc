@@ -1,4 +1,5 @@
 import type {
+  BagFodderOptions,
   CatalystOptions,
   CharacterProfile,
   HealthResponse,
@@ -86,6 +87,7 @@ export const api = {
     settings: SimSettings;
     catalyst?: CatalystOptions;
     tierAppearance?: TierAppearanceOptions;
+    bagFodder?: BagFodderOptions;
     excludedInstanceIds?: string[];
     pinnedBySlot?: Record<number, string>;
     maxCombinations?: number;

@@ -1284,16 +1284,26 @@ func TestOptimizerCorrectness_WandSingleRingPinsFuryAndSegfault(t *testing.T) {
 
 func TestBeamSearchEarlyCrestPruningAndIncrementalLegality(t *testing.T) {
 	// Direct + multi-hop upward crest conversion (45 -> 15):
-	// direct = [45, 30, 0] can mint 15 tier-1 -> 45 tier-1 -> 15 tier-2.
+	// direct = [45, 30, 0] can mint 15 tier-1 -> 45 tier-1 -> 15 tier-2 when both tier-0 and tier-1 are unlocked.
 	direct := [maxBeamTracks]int{45, 30, 0}
-	if !canAffordPartialCrests([maxBeamTracks]int{0, 0, 15}, direct, 3, 45, 15) {
+	allUp := [maxBeamTracks]bool{true, true, true}
+	if !canAffordPartialCrests([maxBeamTracks]int{0, 0, 15}, direct, allUp, 3, 45, 15) {
 		t.Fatalf("expected 45 tier-0 + 30 tier-1 to afford 15 tier-2 via cascading up-conversion")
 	}
-	if canAffordPartialCrests([maxBeamTracks]int{0, 0, 20}, direct, 3, 45, 15) {
+	if canAffordPartialCrests([maxBeamTracks]int{0, 0, 20}, direct, allUp, 3, 45, 15) {
 		t.Fatalf("expected 45 tier-0 + 30 tier-1 to NOT afford 20 tier-2")
 	}
-	if canAffordPartialCrests([maxBeamTracks]int{0, 0, 15}, [maxBeamTracks]int{0, 30, 0}, 3, 45, 15) {
+	if canAffordPartialCrests([maxBeamTracks]int{0, 0, 15}, [maxBeamTracks]int{0, 30, 0}, allUp, 3, 45, 15) {
 		t.Fatalf("expected 30 tier-1 alone to NOT afford 15 tier-2")
+	}
+	// Character-gated up-conversion: if tier-1 -> tier-2 is locked, tier-0 -> tier-1 still works,
+	// but tier-1 surplus CANNOT spill into tier-2!
+	onlyTier0Up := [maxBeamTracks]bool{true, false, false}
+	if !canAffordPartialCrests([maxBeamTracks]int{0, 45, 0}, direct, onlyTier0Up, 3, 45, 15) {
+		t.Fatalf("expected tier-0->tier-1 conversion to remain allowed when canUpConv[0]=true")
+	}
+	if canAffordPartialCrests([maxBeamTracks]int{0, 0, 15}, direct, onlyTier0Up, 3, 45, 15) {
+		t.Fatalf("expected tier-1->tier-2 conversion to be blocked when canUpConv[1]=false")
 	}
 
 	// Incremental legality catches duplicate InstanceID, Unique==1 ItemID, and LimitCategory overflow.
@@ -2384,6 +2394,510 @@ func TestWeaponDiversitySafeguardPreventsStage0Crowding(t *testing.T) {
 	}
 	if !foundBestArmorWithCane || !foundBestArmorWithScepter {
 		t.Fatalf("expected top armor loadout tested with BOTH bag-cane and eq-scepter, got cane=%v scepter=%v", foundBestArmorWithCane, foundBestArmorWithScepter)
+	}
+}
+
+func TestSlotLevelAppearanceUpgradeUnlocksAlternateGoldOnlyAndLeftoverWeapon(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12841, 12842, 12843, 12844, 12845, 12846}
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+	warbandAchieves := map[int]int64{62412: 1, 62414: 1}
+
+	slotToInv := map[int]int{
+		wowthing.SlotHead:      wowthing.InvHead,
+		wowthing.SlotShoulders: wowthing.InvShoulders,
+		wowthing.SlotBack:      wowthing.InvBack,
+		wowthing.SlotChest:     wowthing.InvChest,
+		wowthing.SlotWrist:     wowthing.InvWrist,
+		wowthing.SlotHands:     wowthing.InvHands,
+		wowthing.SlotWaist:     wowthing.InvWaist,
+		wowthing.SlotLegs:      wowthing.InvLegs,
+		wowthing.SlotFeet:      wowthing.InvFeet,
+	}
+
+	// 8/9 armor slots at Hero 6/6; Waist has Champion Preyhunter's Sleek Belt (292) equipped
+	// + Hero Miststalker's Cinch (305) in bags; Hero Weapon (305) equipped.
+	// With 100 Hero + 20 Champion crests and TierAppearance(Hero):
+	// Upgrading Champion belt (292->308, 10 Champ) + bag Hero belt (305->321, 40 Hero, IsAppearance)
+	// must satisfy Waist AND unlock the remaining 60 Hero crests for the Hero Weapon!
+	eq := make(map[int]wowthing.GearItem)
+	for slot, inv := range slotToInv {
+		eq[slot] = wowthing.GearItem{
+			InstanceID: fmt.Sprintf("eq-%d", slot), Source: "equipped", Slot: slot,
+			ItemID: 271000 + slot, Name: fmt.Sprintf("Hero %d", slot), ItemLevel: 321,
+			InventoryType: inv, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+			BonusIDs: []int{heroBonuses[5]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID: 974, TrackName: "Hero", CurrentRank: 6, MaxRank: 6,
+				BonusID: heroBonuses[5], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+			},
+		}
+	}
+	eq[wowthing.SlotWaist] = wowthing.GearItem{
+		InstanceID: "eq-waist-champ", Source: "equipped", Slot: wowthing.SlotWaist,
+		ItemID: 275513, Name: "Preyhunter's Sleek Belt", ItemLevel: 292,
+		InventoryType: wowthing.InvWaist, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+		BonusIDs: []int{champBonuses[0], 13695},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 973, TrackName: "Champion", CurrentRank: 1, MaxRank: 6,
+			BonusID: champBonuses[0], TrackBonusIDs: champBonuses, CurrentSeason: true,
+		},
+	}
+	eq[wowthing.SlotMainHand] = wowthing.GearItem{
+		InstanceID: "eq-mh", Source: "equipped", Slot: wowthing.SlotMainHand,
+		ItemID: 272273, Name: "Hero Staff", ItemLevel: 305,
+		InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: WeaponStaff,
+		PrimaryStat: PrimaryStatIntellect, BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+
+	char := wowthing.CharacterProfile{
+		Name:              "Forfite",
+		ClassID:           11,
+		ActiveSpecID:      105,
+		SpecName:          "Restoration",
+		Gold:              10000,
+		CompletedAchieves: warbandAchieves,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Name: "Champion Mistcrest", Quantity: 20},
+			3445: {CurrencyID: 3445, Name: "Hero Mistcrest", Quantity: 100},
+		},
+		EquippedItems: eq,
+		BagItems: []wowthing.GearItem{
+			{
+				InstanceID: "bag-hero-waist", Source: "bag", Slot: 1,
+				ItemID: 272245, Name: "Miststalker's Cinch", ItemLevel: 305,
+				InventoryType: wowthing.InvWaist, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+				BonusIDs: []int{heroBonuses[0]},
+				Upgrade: &wowthing.UpgradeInfo{
+					TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+					BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+				},
+			},
+		},
+	}
+
+	gen := GenerateLegalLoadouts(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 60,
+		TierAppearance:  upgrades.TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}},
+	})
+
+	foundBelt308PlusWeapon321 := false
+	for _, c := range gen.Candidates {
+		w := c.Slots[wowthing.SlotWaist]
+		mh := c.Slots[wowthing.SlotMainHand]
+		if w.BaseItem.InstanceID == "eq-waist-champ" && w.TargetItemLvl == 308 && w.HasAppearanceBootstrap() && mh.TargetItemLvl == 321 {
+			if c.Budget.CrestsSpent[3444] == 10 && c.Budget.CrestsSpent[3445] == 90 {
+				foundBelt308PlusWeapon321 = true
+			}
+		}
+	}
+	if !foundBelt308PlusWeapon321 {
+		t.Fatalf("expected candidate equipping Champion Belt 308 (10 Champ) + bag Hero Belt 321 (40 Hero) AND unlocking Weapon 321 (50 Hero)")
+	}
+
+	// Case 2: BiS non-tier Hero Hands equipped + dropped S2 Tier Hero Hands (271529) in bags.
+	// Deduplication must prefer the bag-tier appearance bootstrap path (same Hero crests, 0 Catalyst needed)!
+	waistMax := char.BagItems[0]
+	waistMax.Upgrade.CurrentRank = 6
+	waistMax.ItemLevel = 321
+	eq[wowthing.SlotWaist] = waistMax
+	eq[wowthing.SlotHands] = wowthing.GearItem{
+		InstanceID: "eq-bis-hands", Source: "equipped", Slot: wowthing.SlotHands,
+		ItemID: 272241, Name: "Miststalker's Grips", ItemLevel: 305,
+		InventoryType: wowthing.InvHands, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	char2 := char
+	char2.EquippedItems = eq
+	char2.BagItems = []wowthing.GearItem{
+		{
+			InstanceID: "bag-tier-hands", Source: "bag", Slot: 2,
+			ItemID: 271529, Name: "Enigmatic Dreamwatcher's Gauntlets", ItemLevel: 305,
+			InventoryType: wowthing.InvHands, ClassID: ItemClassArmor, SubclassID: ArmorLeather,
+			BonusIDs: []int{heroBonuses[0]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+				BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+			},
+		},
+	}
+	gen2 := GenerateLegalLoadouts(char2, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 40,
+		TierAppearance:  upgrades.TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}},
+	})
+	foundBiSHandsViaBagTier := false
+	for _, c := range gen2.Candidates {
+		h := c.Slots[wowthing.SlotHands]
+		if h.BaseItem.InstanceID == "eq-bis-hands" && h.TargetItemLvl == 321 {
+			if !h.HasAppearanceBootstrap() || h.CrestCost != 0 {
+				t.Fatalf("expected BiS non-tier Hero Hands 321 to prefer 0-crest path bootstrapped via bag S2 Tier Hands (271529), got %+v", h)
+			}
+			foundBiSHandsViaBagTier = true
+		}
+	}
+	if !foundBiSHandsViaBagTier {
+		t.Fatalf("expected candidate equipping BiS non-tier Hero Hands 321 via bag S2 Tier Hands appearance bootstrap")
+	}
+}
+
+func TestGenerateLegalLoadouts_BlocksChampionToHeroConversionWithoutCharacterAll308(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12841, 12842, 12843, 12844, 12845, 12846}
+
+	// Character has account-wide Champion/Hero Warband discount achievements (62412/62414),
+	// 90 Champion Mistcrests, 0 Hero Mistcrests, and one ring at 282 (< 308).
+	// Beam search MUST NOT generate any Hero upgrade candidate that converts Champion -> Hero!
+	char := wowthing.CharacterProfile{
+		Name:         "Andazari",
+		ClassID:      6,
+		ActiveSpecID: 252, // Unholy DK
+		Gold:         50000,
+		CompletedAchieves: map[int]int64{
+			62411: 1796000000,
+			62412: 1796000000,
+			62414: 1796000000,
+		},
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Quantity: 90}, // Champion Mistcrest
+			3445: {CurrencyID: 3445, Quantity: 0},  // Hero Mistcrest
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead: {
+				InstanceID: "eq-1", Source: "equipped", Slot: wowthing.SlotHead,
+				ItemID: 271470, Name: "Hero Helm", ItemLevel: 305,
+				InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+				BonusIDs: []int{heroBonuses[0]},
+				Upgrade: &wowthing.UpgradeInfo{
+					TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+					BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+				},
+			},
+			wowthing.SlotRing1: {
+				InstanceID: "eq-11", Source: "equipped", Slot: wowthing.SlotRing1,
+				ItemID: 270001, Name: "Low Ring", ItemLevel: 282,
+				InventoryType: wowthing.InvFinger,
+			},
+			wowthing.SlotMainHand: {
+				InstanceID: "eq-16", Source: "equipped", Slot: wowthing.SlotMainHand,
+				ItemID: 270016, Name: "Runeblade", ItemLevel: 311,
+				InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: Weapon2HSword,
+				PrimaryStat: PrimaryStatStrength,
+			},
+		},
+		HighestItemLevel: map[int]int{
+			wowthing.RedundancyHead:     305,
+			wowthing.RedundancyNeck:     308,
+			wowthing.RedundancyShoulder: 321,
+			wowthing.RedundancyChest:    308,
+			wowthing.RedundancyWaist:    308,
+			wowthing.RedundancyLegs:     308,
+			wowthing.RedundancyFeet:     308,
+			wowthing.RedundancyWrist:    308,
+			wowthing.RedundancyHand:     308,
+			wowthing.RedundancyCloak:    308,
+			wowthing.RedundancyFinger:   282, // blocks Veteran->Champion and Champion->Hero!
+			wowthing.RedundancyTrinket:  308,
+			wowthing.RedundancyTwohand:  311,
+		},
+	}
+
+	gen := GenerateLegalLoadouts(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 20,
+	})
+	for _, c := range gen.Candidates {
+		if len(c.Budget.Conversions) > 0 {
+			t.Fatalf("expected 0 crest up-conversions when Finger=282 < 308, got %+v", c.Budget.Conversions)
+		}
+		if c.Slots[wowthing.SlotHead].TargetItemLvl > 305 {
+			t.Fatalf("expected Hero helm to remain 305 with 0 Hero crests and locked Champion->Hero conversion, got %+v", c.Slots[wowthing.SlotHead])
+		}
+	}
+
+	// Now raise Finger and Head watermarks to >= 308: Champion -> Hero unlocks, allowing 90 Champion -> 30 Hero
+	// (3 ranks with 50% Warband Hero discount -> 308 free + 311 + 314 + 318 = 30 Hero crests!).
+	char.HighestItemLevel[wowthing.RedundancyFinger] = 308
+	char.HighestItemLevel[wowthing.RedundancyHead] = 308
+	genUnlocked := GenerateLegalLoadouts(char, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 20,
+	})
+	foundConverted := false
+	for _, c := range genUnlocked.Candidates {
+		if c.Slots[wowthing.SlotHead].TargetItemLvl == 318 && len(c.Budget.Conversions) == 1 && c.Budget.Conversions[0].FromCurrencyID == 3444 && c.Budget.Conversions[0].ToCurrencyID == 3445 {
+			foundConverted = true
+		}
+	}
+	if !foundConverted {
+		t.Fatalf("expected Champion->Hero up-conversion to unlock once all slots >= 308 (candidates=%d)", len(genUnlocked.Candidates))
+	}
+}
+
+func TestBagFodderPriority_StrictAndPreferSavingsAndStandalone(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12841, 12842, 12843, 12844, 12845, 12846}
+	champBonuses := []int{12833, 12834, 12835, 12836, 12837, 12838}
+
+	// Warrior wearing Hero 1/6 (305) Head + Hero 1/6 (305) Boots + 321 Weapon,
+	// with a Champion 5/6 (305) Plate Helm in bags as bag fodder!
+	// With Warband 50% discount:
+	// - Head via bag fodder: 10 Champion + 40 Hero -> 321 (saves 10 Hero crests!)
+	// - Boots full-price (no fodder): 50 Hero -> 321 (40 Hero -> 318)
+	headHero := wowthing.GearItem{
+		InstanceID: "eq-head", Source: "equipped", Slot: wowthing.SlotHead,
+		ItemID: 271470, Name: "Hero Helm", ItemLevel: 305,
+		InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	bootsHero := wowthing.GearItem{
+		InstanceID: "eq-boots", Source: "equipped", Slot: wowthing.SlotFeet,
+		ItemID: 271478, Name: "Hero Boots", ItemLevel: 305,
+		InventoryType: wowthing.InvFeet, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	bagChampHelm := wowthing.GearItem{
+		InstanceID: "bag-champ-head", Source: "bag", Slot: 1,
+		ItemID: 279970, Name: "Champion Fodder Helm", ItemLevel: 305,
+		InventoryType: wowthing.InvHead, ClassID: ItemClassArmor, SubclassID: ArmorPlate,
+		BonusIDs: []int{champBonuses[4]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 973, TrackName: "Champion", CurrentRank: 5, MaxRank: 6,
+			BonusID: champBonuses[4], TrackBonusIDs: champBonuses, CurrentSeason: true,
+		},
+	}
+
+	makeChar := func(heroCrests int) wowthing.CharacterProfile {
+		return wowthing.CharacterProfile{
+			Name:         "FodderTester",
+			ClassID:      1,
+			ActiveSpecID: 71, // Arms Warrior
+			Gold:         50000,
+			CompletedAchieves: map[int]int64{
+				62412: 1796000000,
+				62414: 1796000000,
+			},
+			Currencies: map[int]wowthing.CurrencyBalance{
+				3444: {CurrencyID: 3444, Quantity: 20},
+				3445: {CurrencyID: 3445, Quantity: heroCrests},
+			},
+			EquippedItems: map[int]wowthing.GearItem{
+				wowthing.SlotHead: headHero,
+				wowthing.SlotFeet: bootsHero,
+				wowthing.SlotMainHand: {
+					InstanceID: "eq-16", Source: "equipped", Slot: wowthing.SlotMainHand,
+					ItemID: 270016, Name: "Greatsword", ItemLevel: 321,
+					InventoryType: wowthing.InvTwoHand, ClassID: ItemClassWeapon, SubclassID: Weapon2HSword,
+					PrimaryStat: PrimaryStatStrength,
+				},
+			},
+			BagItems: []wowthing.GearItem{bagChampHelm},
+		}
+	}
+
+	// Stage 0 gives Boots slightly higher DPS than Head so default DPS mode would pick Boots!
+	variantDPS := map[string]float64{
+		"eq-boots@5": 550,
+		"eq-boots@6": 650,
+		"eq-head@6":  500,
+		"eq-head@5":  400,
+	}
+
+	// 1. Strict Priority with 40 Hero crests: full-price Boots MUST NOT spend Hero crests while Head isn't maxed,
+	//    and Head (via bag fodder) MUST reach 321!
+	genStrict40 := GenerateLegalLoadoutsWithScores(makeChar(40), rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 30,
+		BagFodder:       upgrades.BagFodderOptions{Mode: upgrades.BagFodderStrict},
+	}, variantDPS)
+	foundHead321 := false
+	for _, c := range genStrict40.Candidates {
+		boots := c.Slots[wowthing.SlotFeet]
+		head := c.Slots[wowthing.SlotHead]
+		if boots.CrestCost > 0 && head.TargetItemLvl < 321 {
+			t.Fatalf("strict bag-fodder priority must block full-price Boots upgrade while discounted Head is unmaxed: head=%+v boots=%+v", head, boots)
+		}
+		if head.TargetItemLvl == 321 && head.HasBootstrap() && boots.TargetItemLvl == 305 {
+			foundHead321 = true
+		}
+	}
+	if !foundHead321 {
+		t.Fatalf("expected strict bag-fodder priority to max Head to 321 via bag fodder with 40 Hero crests")
+	}
+
+	// 2. Strict Priority with 70 Hero crests: Head maxes to 321 (40 Hero + 10 Champ), unlocking 30 leftover Hero
+	//    crests for Boots (305 -> 315, Hero 4/6)!
+	genStrict70 := GenerateLegalLoadoutsWithScores(makeChar(70), rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 30,
+		BagFodder:       upgrades.BagFodderOptions{Mode: upgrades.BagFodderStrict},
+	}, variantDPS)
+	foundHead321AndBoots315 := false
+	for _, c := range genStrict70.Candidates {
+		if c.Slots[wowthing.SlotHead].TargetItemLvl == 321 && c.Slots[wowthing.SlotFeet].TargetItemLvl == 315 {
+			foundHead321AndBoots315 = true
+		}
+	}
+	if !foundHead321AndBoots315 {
+		t.Fatalf("expected leftover Hero crests to unlock Boots (315) once discounted Head reaches 321")
+	}
+
+	// 3. Prefer Crest Savings with 50 Hero crests: both Boots 321 (0 saved, +650 DPS) and Head 321 (10 Hero saved, +500 DPS)
+	//    are legal; selectTopCandidatesForFodderSavings MUST rank Head 321 (10 Hero saved) first!
+	genSavings := GenerateLegalLoadoutsWithScores(makeChar(50), rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 30,
+		BagFodder:       upgrades.BagFodderOptions{Mode: upgrades.BagFodderPreferSavings},
+	}, variantDPS)
+	scores := make(map[string]float64, len(genSavings.Candidates))
+	for _, c := range genSavings.Candidates {
+		dps := 100000.0
+		if c.Slots[wowthing.SlotFeet].TargetItemLvl == 321 {
+			dps += 650
+		}
+		if c.Slots[wowthing.SlotHead].TargetItemLvl == 321 {
+			dps += 500
+		}
+		scores[c.ID] = dps
+	}
+	picked := selectTopCandidatesForFodderSavings(genSavings.Candidates, scores, 100000.0, rules, 4)
+	if len(picked) == 0 || picked[0].Budget.FodderCrestsSaved != 10 || picked[0].Slots[wowthing.SlotHead].TargetItemLvl != 321 {
+		t.Fatalf("expected Prefer Crest Savings to rank Head 321 (10 Hero crests saved) #1, got %+v", picked[0])
+	}
+
+	// 4. Combined Tier Appearance Priority (Hero) + Strict Bag Fodder Priority (reproduces Zorajini):
+	//    Character has Hero Neck + Champion bag fodder Neck (non-appearance!), Hero Head + Champion bag fodder Head,
+	//    and Hero Boots (no fodder). With 70 Hero crests, Neck MUST spend 0 Hero crests (blocked by Tier Appearance),
+	//    Head (fodder-discounted armor) MUST max to 321 first (40 Hero), and remaining 30 Hero crests unlock Boots (315)!
+	charCombined := makeChar(70)
+	charCombined.EquippedItems[wowthing.SlotNeck] = wowthing.GearItem{
+		InstanceID: "eq-neck", Source: "equipped", Slot: wowthing.SlotNeck,
+		ItemID: 275531, Name: "Hero Choker", ItemLevel: 305,
+		InventoryType: wowthing.InvNeck, ClassID: ItemClassArmor, SubclassID: 0,
+		BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	charCombined.BagItems = append(charCombined.BagItems, wowthing.GearItem{
+		InstanceID: "bag-champ-neck", Source: "bag", Slot: 2,
+		ItemID: 275530, Name: "Champion Fodder Neck", ItemLevel: 305,
+		InventoryType: wowthing.InvNeck, ClassID: ItemClassArmor, SubclassID: 0,
+		BonusIDs: []int{champBonuses[4]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 973, TrackName: "Champion", CurrentRank: 5, MaxRank: 6,
+			BonusID: champBonuses[4], TrackBonusIDs: champBonuses, CurrentSeason: true,
+		},
+	})
+	genCombined := GenerateLegalLoadoutsWithScores(charCombined, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 30,
+		TierAppearance:  upgrades.TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}},
+		BagFodder:       upgrades.BagFodderOptions{Mode: upgrades.BagFodderStrict},
+	}, variantDPS)
+	foundCombined := false
+	for _, c := range genCombined.Candidates {
+		if c.Slots[wowthing.SlotNeck].TotalCrestCost() > 0 {
+			t.Fatalf("expected Neck to spend 0 crests when Tier Appearance Priority is combined with Strict Bag Fodder, got %+v", c.Slots[wowthing.SlotNeck])
+		}
+		if c.Slots[wowthing.SlotFeet].CrestCost > 0 && c.Slots[wowthing.SlotHead].TargetItemLvl < 321 {
+			t.Fatalf("expected fodder-discounted Head to max before full-price Boots when combined, got head=%+v boots=%+v", c.Slots[wowthing.SlotHead], c.Slots[wowthing.SlotFeet])
+		}
+		if c.Slots[wowthing.SlotHead].TargetItemLvl == 321 && c.Slots[wowthing.SlotFeet].TargetItemLvl == 315 && c.Slots[wowthing.SlotNeck].TargetItemLvl == 305 {
+			foundCombined = true
+		}
+	}
+	if !foundCombined {
+		t.Fatalf("expected combined Tier Appearance + Strict Bag Fodder to max Head (321), spend leftover on Boots (315), and leave Neck at 305")
+	}
+
+	// 5. HoldFullPriceUntilAll9=true:
+	//    5a. Missing Hero pieces in other armor slots (cannot reach 9/9 even with 200 Hero crests):
+	//        Head (with Champion bag fodder) reaches 321, but full-price Boots MUST spend 0 Hero crests!
+	genHoldMissing := GenerateLegalLoadoutsWithScores(makeChar(200), rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 30,
+		TierAppearance:  upgrades.TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}},
+		BagFodder:       upgrades.BagFodderOptions{Mode: upgrades.BagFodderStrict, HoldFullPriceUntilAll9: true},
+	}, variantDPS)
+	foundHoldHeadOnly := false
+	for _, c := range genHoldMissing.Candidates {
+		if c.Slots[wowthing.SlotFeet].CrestCost > 0 {
+			t.Fatalf("HoldFullPriceUntilAll9 must block full-price Boots when 9/9 cannot be completed (missing Hero slots), got %+v", c.Slots[wowthing.SlotFeet])
+		}
+		if c.Slots[wowthing.SlotHead].TargetItemLvl == 321 && c.Slots[wowthing.SlotFeet].TargetItemLvl == 305 {
+			foundHoldHeadOnly = true
+		}
+	}
+	if !foundHoldHeadOnly {
+		t.Fatalf("expected Head 321 via bag fodder with Boots held at 305 when 9/9 cannot be completed")
+	}
+
+	//    5b. Other 7 armor slots already at 321 so only Head (40 Hero via fodder) + Boots (50 Hero full-price)
+	//        remain (90 Hero needed for 9/9). With only 70 Hero crests, 9/9 cannot be finished -> Boots MUST stay 305!
+	makeAlmost9Of9Char := func(heroCrests int) wowthing.CharacterProfile {
+		ch := makeChar(heroCrests)
+		ch.HighestItemLevel = map[int]int{
+			wowthing.RedundancyShoulder: 321,
+			wowthing.RedundancyCloak:    321,
+			wowthing.RedundancyChest:    321,
+			wowthing.RedundancyWrist:    321,
+			wowthing.RedundancyHand:     321,
+			wowthing.RedundancyWaist:    321,
+			wowthing.RedundancyLegs:     321,
+		}
+		return ch
+	}
+	genHoldShortCrests := GenerateLegalLoadoutsWithScores(makeAlmost9Of9Char(70), rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 30,
+		TierAppearance:  upgrades.TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}},
+		BagFodder:       upgrades.BagFodderOptions{Mode: upgrades.BagFodderStrict, HoldFullPriceUntilAll9: true},
+	}, variantDPS)
+	for _, c := range genHoldShortCrests.Candidates {
+		if c.Slots[wowthing.SlotFeet].CrestCost > 0 {
+			t.Fatalf("HoldFullPriceUntilAll9 must block partial full-price Boots upgrade when 70 Hero crests cannot finish 9/9 (needs 90), got %+v", c.Slots[wowthing.SlotFeet])
+		}
+	}
+
+	//    5c. Same character with 90 Hero crests (40 Head + 50 Boots = exact 9/9 completion!):
+	//        Full-price Boots MUST unlock and complete 9/9 (Head 321 + Boots 321)!
+	genHoldCanFinish := GenerateLegalLoadoutsWithScores(makeAlmost9Of9Char(90), rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 30,
+		TierAppearance:  upgrades.TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}},
+		BagFodder:       upgrades.BagFodderOptions{Mode: upgrades.BagFodderStrict, HoldFullPriceUntilAll9: true},
+	}, variantDPS)
+	foundAll9 := false
+	for _, c := range genHoldCanFinish.Candidates {
+		if c.Slots[wowthing.SlotHead].TargetItemLvl == 321 && c.Slots[wowthing.SlotFeet].TargetItemLvl == 321 {
+			foundAll9 = true
+		}
+		// Partial full-price Boots (e.g. 315) without completing 9/9 must still be blocked.
+		if c.Slots[wowthing.SlotFeet].CrestCost > 0 && c.Slots[wowthing.SlotFeet].TargetItemLvl < 321 {
+			t.Fatalf("HoldFullPriceUntilAll9 must not allow partial full-price Boots without completing 9/9, got %+v", c.Slots[wowthing.SlotFeet])
+		}
+	}
+	if !foundAll9 {
+		t.Fatalf("expected HoldFullPriceUntilAll9 to unlock full-price Boots (321) when 90 Hero crests can finish all 9/9")
 	}
 }
 

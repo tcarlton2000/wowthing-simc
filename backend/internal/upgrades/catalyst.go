@@ -36,6 +36,7 @@ type CatalystStep struct {
 	TrackName     string `json:"trackName"`
 	ItemLevel     int    `json:"itemLevel"`
 	ForAppearance bool   `json:"forAppearance,omitempty"`
+	InBags        bool   `json:"inBags,omitempty"`
 }
 
 // TierItemDef identifies a Midnight Season 2 class tier set piece.

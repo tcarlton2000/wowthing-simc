@@ -29,10 +29,12 @@ type UpgradedItem struct {
 	CrestCost         int               `json:"crestCost"`
 	GoldCost          int64             `json:"goldCost"`
 	WarbandDisc       bool              `json:"warbandDiscountApplied,omitempty"`
-	Catalyzed         bool              `json:"catalyzed,omitempty"`
-	CatalyzedItemID   int               `json:"catalyzedItemId,omitempty"`
-	CatalyzedItemName string            `json:"catalyzedItemName,omitempty"`
-	BootstrapSteps    []UpgradeStep     `json:"bootstrapSteps,omitempty"`
+	Catalyzed           bool              `json:"catalyzed,omitempty"`
+	CatalyzedItemID     int               `json:"catalyzedItemId,omitempty"`
+	CatalyzedItemName   string            `json:"catalyzedItemName,omitempty"`
+	BootstrapSteps      []UpgradeStep     `json:"bootstrapSteps,omitempty"`
+	FodderCrestsSaved   int               `json:"fodderCrestsSaved,omitempty"`
+	FodderSavedCurrency int               `json:"fodderSavedCurrencyId,omitempty"`
 }
 
 // HasBootstrap reports whether this upgraded item relies on lower-track fodder upgrade(s)
@@ -100,18 +102,22 @@ type UpgradeStep struct {
 	CrestName     string `json:"crestName,omitempty"`
 	CrestCost     int    `json:"crestCost"`
 	GoldCost      int64  `json:"goldCost"`
-	IsBootstrap   bool   `json:"isBootstrap,omitempty"`
+	IsBootstrap       bool   `json:"isBootstrap,omitempty"`
+	IsAppearance      bool   `json:"isAppearance,omitempty"`
+	IsProactiveFodder bool   `json:"isProactiveFodder,omitempty"`
 }
 
 // BudgetSummary summarizes total currency, gold, & Catalyst spend and conversions for a loadout.
 type BudgetSummary struct {
-	Affordable           bool              `json:"affordable"`
-	TotalGoldCost        int64             `json:"totalGoldCost"`
-	CrestsSpent          map[int]int       `json:"crestsSpent"` // currencyId -> spent directly + via conversion
-	Conversions          []CrestConversion `json:"conversions,omitempty"`
-	Steps                []UpgradeStep     `json:"steps,omitempty"`
-	CatalystChargesSpent int               `json:"catalystChargesSpent"`
-	CatalystSteps        []CatalystStep    `json:"catalystSteps,omitempty"`
+	Affordable                  bool              `json:"affordable"`
+	TotalGoldCost               int64             `json:"totalGoldCost"`
+	CrestsSpent                 map[int]int       `json:"crestsSpent"` // currencyId -> spent directly + via conversion
+	Conversions                 []CrestConversion `json:"conversions,omitempty"`
+	Steps                       []UpgradeStep     `json:"steps,omitempty"`
+	CatalystChargesSpent        int               `json:"catalystChargesSpent"`
+	CatalystSteps               []CatalystStep    `json:"catalystSteps,omitempty"`
+	FodderCrestsSaved           int               `json:"fodderCrestsSaved,omitempty"`
+	FodderCrestsSavedByCurrency map[int]int       `json:"fodderCrestsSavedByCurrency,omitempty"`
 }
 
 // MaxValidSeasonItemLevel is the upper sanity bound for Midnight Season 2 item levels
@@ -279,6 +285,84 @@ func effectiveSlotItemLevels(rSlot int, items []wowthing.GearItem, eqR1, eqR2 wo
 	return ilvls
 }
 
+// HasCharacterOutgrownTrack reports whether this specific character has reached track.WarbandDiscountIlvl
+// in every equippable gear slot (all 12 core armor/jewelry/trinket slots plus weapon slot(s)).
+// Unlike HasWarbandDiscount, this check is strictly per-character and ignores account-wide achievements.
+func HasCharacterOutgrownTrack(char wowthing.CharacterProfile, track TrackRule, slotHighWater map[int]int) bool {
+	threshold := track.WarbandDiscountIlvl
+	if threshold <= 0 || len(slotHighWater) == 0 {
+		return false
+	}
+	coreSlots := []int{
+		wowthing.RedundancyHead, wowthing.RedundancyNeck, wowthing.RedundancyShoulder,
+		wowthing.RedundancyChest, wowthing.RedundancyWaist, wowthing.RedundancyLegs,
+		wowthing.RedundancyFeet, wowthing.RedundancyWrist, wowthing.RedundancyHand,
+		wowthing.RedundancyCloak, wowthing.RedundancyFinger, wowthing.RedundancyTrinket,
+	}
+	for _, s := range coreSlots {
+		if slotHighWater[s] < threshold {
+			return false
+		}
+	}
+
+	// Weapon requirement: satisfied by a 2H/ranged weapon >= threshold, two 1H weapons >= threshold
+	// (dual-wield 1H classes, where ResolveSlotHighWater stores the 2nd-highest 1H in RedundancyOnehandWeapon),
+	// OR a 1H/MH weapon >= threshold paired with an off-hand/shield >= threshold.
+	if slotHighWater[wowthing.RedundancyTwohand] >= threshold {
+		return true
+	}
+	if classCanDualWield1H(char.ClassID) && slotHighWater[wowthing.RedundancyOnehandWeapon] >= threshold {
+		return true
+	}
+	if slotHighWater[wowthing.RedundancyOffhand] >= threshold {
+		bestSingleHand := slotHighWater[wowthing.RedundancyMainhandWeapon]
+		if oh1 := slotHighWater[wowthing.RedundancyOnehandWeapon]; oh1 > bestSingleHand {
+			bestSingleHand = oh1
+		}
+		if stale, _ := HasStalePreSquishHighWater(char); !stale {
+			if raw1H := char.HighestItemLevel[wowthing.RedundancyOnehandWeapon]; raw1H > bestSingleHand && raw1H <= MaxValidSeasonItemLevel {
+				bestSingleHand = raw1H
+			}
+		}
+		for _, it := range char.EquippedItems {
+			if (it.InventoryType == wowthing.InvOneHand || it.InventoryType == wowthing.InvMainHand) &&
+				it.ItemLevel > bestSingleHand && it.ItemLevel <= MaxValidSeasonItemLevel {
+				bestSingleHand = it.ItemLevel
+			}
+		}
+		for _, it := range char.BagItems {
+			if (it.InventoryType == wowthing.InvOneHand || it.InventoryType == wowthing.InvMainHand) &&
+				it.ItemLevel > bestSingleHand && it.ItemLevel <= MaxValidSeasonItemLevel {
+				bestSingleHand = it.ItemLevel
+			}
+		}
+		if bestSingleHand >= threshold {
+			return true
+		}
+	}
+	return false
+}
+
+// CanUpConvertTrack reports whether this specific character has unlocked Vaskarn's 45->15 crest
+// trade-up out of track into the next higher track. In retail WoW, crest up-conversion is
+// character-specific (requiring every gear slot on this character to be >= track.WarbandDiscountIlvl),
+// NOT account-wide like the 50% Warband crest discount.
+func CanUpConvertTrack(char wowthing.CharacterProfile, track TrackRule, slotHighWater map[int]int) bool {
+	return HasCharacterOutgrownTrack(char, track, slotHighWater)
+}
+
+// AllowedUpConversions returns a map of TrackID -> true for each track that this specific character
+// is allowed to trade upward into the next higher tier at Vaskarn.
+func AllowedUpConversions(char wowthing.CharacterProfile, rules SeasonRules, slotHighWater map[int]int) map[int]bool {
+	allowed := make(map[int]bool, len(rules.Tracks))
+	for _, t := range rules.Tracks {
+		if CanUpConvertTrack(char, t, slotHighWater) {
+			allowed[t.TrackID] = true
+		}
+	}
+	return allowed
+}
+
 // HasWarbandDiscount determines if a track qualifies for the account-wide 50% crest discount
 // based on completed account achievements OR character-wide slot thresholds.
 func HasWarbandDiscount(char wowthing.CharacterProfile, track TrackRule, slotHighWater map[int]int) bool {
@@ -288,39 +372,9 @@ func HasWarbandDiscount(char wowthing.CharacterProfile, track TrackRule, slotHig
 			return true
 		}
 	}
-	// 2. Fallback: if every core armor/jewelry slot (and weapon slot when present) on this character
-	//    has reached track.WarbandDiscountIlvl, the character has unlocked the seasonal crest discount.
-	if track.WarbandDiscountIlvl > 0 && len(slotHighWater) > 0 {
-		coreSlots := []int{
-			wowthing.RedundancyHead, wowthing.RedundancyNeck, wowthing.RedundancyShoulder,
-			wowthing.RedundancyChest, wowthing.RedundancyWaist, wowthing.RedundancyLegs,
-			wowthing.RedundancyFeet, wowthing.RedundancyWrist, wowthing.RedundancyHand,
-			wowthing.RedundancyCloak, wowthing.RedundancyFinger, wowthing.RedundancyTrinket,
-		}
-		allMet := true
-		for _, s := range coreSlots {
-			if slotHighWater[s] < track.WarbandDiscountIlvl {
-				allMet = false
-				break
-			}
-		}
-		if allMet {
-			bestWeapon := slotHighWater[wowthing.RedundancyTwohand]
-			if mh := slotHighWater[wowthing.RedundancyMainhandWeapon]; mh > bestWeapon {
-				bestWeapon = mh
-			}
-			if oh1 := slotHighWater[wowthing.RedundancyOnehandWeapon]; oh1 > bestWeapon {
-				bestWeapon = oh1
-			}
-			hasAnyWeapon := slotHighWater[wowthing.RedundancyTwohand] > 0 ||
-				slotHighWater[wowthing.RedundancyMainhandWeapon] > 0 ||
-				slotHighWater[wowthing.RedundancyOnehandWeapon] > 0
-			if !hasAnyWeapon || bestWeapon >= track.WarbandDiscountIlvl {
-				return true
-			}
-		}
-	}
-	return false
+	// 2. Fallback: if every equippable gear slot on this character has reached track.WarbandDiscountIlvl,
+	//    the character has unlocked the seasonal crest discount.
+	return HasCharacterOutgrownTrack(char, track, slotHighWater)
 }
 
 // CandidateUpgrades generates the valid UpgradedItem states for a single GearItem under the chosen Mode.
@@ -376,7 +430,7 @@ func CandidateUpgradesWithCatalyst(
 				}
 				maxTrackCrests := 0
 				if mode == ModeAllCurrency {
-					maxTrackCrests = MaxAffordableCrestsForTrack(track.TrackID, rules, char.Currencies)
+					maxTrackCrests = MaxAffordableCrestsForTrackForChar(char, track.TrackID, rules, slotHighWater)
 				}
 
 				cumCrests := 0
@@ -435,9 +489,19 @@ func CandidateUpgradesWithCatalyst(
 							bootGold += bs.GoldCost
 						}
 						bootCrests := 0
+						directCumCrests := 0
 						var bootCumGold int64
 						for rank := item.Upgrade.CurrentRank + 1; rank <= maxRank; rank++ {
 							targetIlvl := rankItemLevel(track, item.ItemLevel, item.Upgrade.CurrentRank, rank)
+							directStep := 0
+							if targetIlvl > slotHW {
+								directStep = track.CrestsPerRank
+								if warbandDisc && rules.WarbandDiscountPct > 0 {
+									directStep = int(math.Floor(float64(directStep) * float64(100-rules.WarbandDiscountPct) / 100.0))
+								}
+							}
+							directCumCrests += directStep
+
 							stepCrest := 0
 							if targetIlvl > bootIlvl {
 								stepCrest = track.CrestsPerRank
@@ -454,24 +518,26 @@ func CandidateUpgradesWithCatalyst(
 							if bootCrests > maxTrackCrests {
 								break
 							}
-							// Only emit bootstrapped variant for ranks that actually cross above slotHW
-							// (so they genuinely save higher-tier crests vs direct upgrade).
-							if targetIlvl <= slotHW {
+							// Only emit bootstrapped variant for ranks that actually save higher-tier crests vs direct upgrade.
+							savedCrests := directCumCrests - bootCrests
+							if targetIlvl <= slotHW || savedCrests <= 0 {
 								continue
 							}
 							copiedBoot := append([]UpgradeStep(nil), bootSteps...)
 							newBonusIDs := replaceUpgradeBonusID(item.BonusIDs, item.Upgrade, rank)
 							results = append(results, UpgradedItem{
-								BaseItem:       item,
-								TargetRank:     rank,
-								TargetItemLvl:  targetIlvl,
-								TargetBonusIDs: newBonusIDs,
-								CrestCurrency:  track.CrestCurrencyID,
-								CrestName:      track.CrestName,
-								CrestCost:      bootCrests,
-								GoldCost:       bootCumGold,
-								WarbandDisc:    warbandDisc && bootCrests > 0,
-								BootstrapSteps: copiedBoot,
+								BaseItem:            item,
+								TargetRank:          rank,
+								TargetItemLvl:       targetIlvl,
+								TargetBonusIDs:      newBonusIDs,
+								CrestCurrency:       track.CrestCurrencyID,
+								CrestName:           track.CrestName,
+								CrestCost:           bootCrests,
+								GoldCost:            bootCumGold,
+								WarbandDisc:         warbandDisc && bootCrests > 0,
+								BootstrapSteps:      copiedBoot,
+								FodderCrestsSaved:   savedCrests,
+								FodderSavedCurrency: track.CrestCurrencyID,
 							})
 						}
 					}
@@ -665,7 +731,7 @@ func findSlotBootstrapPlan(
 	}
 
 	lowerWarbandDisc := HasWarbandDiscount(char, *lowerTrack, slotHighWater)
-	maxLowerCrests := MaxAffordableCrestsForTrack(lowerTrack.TrackID, rules, char.Currencies)
+	maxLowerCrests := MaxAffordableCrestsForTrackForChar(char, lowerTrack.TrackID, rules, slotHighWater)
 	if maxLowerCrests <= 0 {
 		return 0, nil
 	}
@@ -971,7 +1037,7 @@ func TryTwoHandBootstrapPair(
 			w2hMaxRank = len(w2hTrack.ItemLevels)
 		}
 		w2hWarband := HasWarbandDiscount(char, w2hTrack, slotHighWater)
-		maxW2HCrests := MaxAffordableCrestsForTrack(w2hTrack.TrackID, rules, char.Currencies)
+		maxW2HCrests := MaxAffordableCrestsForTrackForChar(char, w2hTrack.TrackID, rules, slotHighWater)
 
 		// Try candidate target ranks on w2h that raise Twohand watermark into [minTarget, maxTarget] or w2h cap.
 		w2hCumCrests := 0
@@ -1050,6 +1116,20 @@ func TryTwoHandBootstrapPair(
 				mhCopy.WarbandDisc = mhWarband && newMhCrests > 0
 				ohCopy.CrestCost = newOhCrests
 				ohCopy.WarbandDisc = ohWarband && newOhCrests > 0
+				netSaved := savedHigher
+				if w2hTrack.TierOrder == maxWeaponTierOrder {
+					netSaved = savedHigher - w2hCumCrests
+				}
+				savedCurID := 0
+				if hasMhTrack && mhTrack.TierOrder == maxWeaponTierOrder {
+					savedCurID = mhTrack.CrestCurrencyID
+				} else if hasOhTrack && ohTrack.TierOrder == maxWeaponTierOrder {
+					savedCurID = ohTrack.CrestCurrencyID
+				}
+				if netSaved > 0 {
+					mhCopy.FodderCrestsSaved = netSaved
+					mhCopy.FodderSavedCurrency = savedCurID
+				}
 				mhCopy.BootstrapSteps = []UpgradeStep{{
 					InstanceID:    w2h.InstanceID,
 					ItemID:        w2h.ItemID,
@@ -1076,8 +1156,31 @@ func TryTwoHandBootstrapPair(
 }
 
 // MaxAffordableCrestsForTrack computes the exact upper bound on crests available for a single
-// upgrade track assuming all lower-tier crests are converted upward along the track ladder.
+// upgrade track assuming all lower-tier crests can be converted upward along the track ladder.
 func MaxAffordableCrestsForTrack(trackID int, rules SeasonRules, currencies map[int]wowthing.CurrencyBalance) int {
+	return MaxAffordableCrestsForTrackWithAllowed(trackID, rules, currencies, nil)
+}
+
+// MaxAffordableCrestsForTrackForChar computes the exact upper bound on crests available for a single
+// upgrade track on char, only converting lower-tier crests upward for tracks char has outgrown.
+func MaxAffordableCrestsForTrackForChar(
+	char wowthing.CharacterProfile,
+	trackID int,
+	rules SeasonRules,
+	slotHighWater map[int]int,
+) int {
+	return MaxAffordableCrestsForTrackWithAllowed(trackID, rules, char.Currencies, AllowedUpConversions(char, rules, slotHighWater))
+}
+
+// MaxAffordableCrestsForTrackWithAllowed computes the upper bound on crests available for trackID.
+// When allowedUpConv is non-nil, surplus crests from track t only roll upward into track t+1 if
+// allowedUpConv[t.TrackID] is true; when nil, all upward hops are permitted.
+func MaxAffordableCrestsForTrackWithAllowed(
+	trackID int,
+	rules SeasonRules,
+	currencies map[int]wowthing.CurrencyBalance,
+	allowedUpConv map[int]bool,
+) int {
 	orderedTracks := append([]TrackRule(nil), rules.Tracks...)
 	sort.Slice(orderedTracks, func(i, j int) bool {
 		return orderedTracks[i].TierOrder < orderedTracks[j].TierOrder
@@ -1092,7 +1195,8 @@ func MaxAffordableCrestsForTrack(trackID int, rules SeasonRules, currencies map[
 		if t.TrackID == trackID {
 			return avail
 		}
-		if rules.UpConversionCost > 0 && rules.UpConversionYield > 0 {
+		canConvert := allowedUpConv == nil || allowedUpConv[t.TrackID]
+		if canConvert && rules.UpConversionCost > 0 && rules.UpConversionYield > 0 {
 			carry = (avail / rules.UpConversionCost) * rules.UpConversionYield
 		} else {
 			carry = 0
@@ -1115,7 +1219,7 @@ func CheckLoadoutBudget(
 	availGold int64,
 	currencies map[int]wowthing.CurrencyBalance,
 ) BudgetSummary {
-	return CheckLoadoutBudgetWithCatalyst(loadout, mode, rules, availGold, currencies, 0)
+	return checkLoadoutBudgetInternal(loadout, mode, rules, availGold, currencies, 0, nil)
 }
 
 // CheckLoadoutBudgetWithCatalyst verifies gold, shared crest, and Matrix Catalyst charge budgets simultaneously.
@@ -1126,6 +1230,32 @@ func CheckLoadoutBudgetWithCatalyst(
 	availGold int64,
 	currencies map[int]wowthing.CurrencyBalance,
 	maxCatalystCharges int,
+) BudgetSummary {
+	return checkLoadoutBudgetInternal(loadout, mode, rules, availGold, currencies, maxCatalystCharges, nil)
+}
+
+// CheckLoadoutBudgetForChar verifies gold, shared crest (with character-specific up-conversion gating),
+// and Matrix Catalyst charge budgets simultaneously for char.
+func CheckLoadoutBudgetForChar(
+	char wowthing.CharacterProfile,
+	loadout map[int]UpgradedItem,
+	mode Mode,
+	rules SeasonRules,
+	slotHighWater map[int]int,
+	maxCatalystCharges int,
+) BudgetSummary {
+	allowed := AllowedUpConversions(char, rules, slotHighWater)
+	return checkLoadoutBudgetInternal(loadout, mode, rules, char.Gold, char.Currencies, maxCatalystCharges, allowed)
+}
+
+func checkLoadoutBudgetInternal(
+	loadout map[int]UpgradedItem,
+	mode Mode,
+	rules SeasonRules,
+	availGold int64,
+	currencies map[int]wowthing.CurrencyBalance,
+	maxCatalystCharges int,
+	allowedUpConv map[int]bool,
 ) BudgetSummary {
 	summary := BudgetSummary{
 		Affordable:  true,
@@ -1155,6 +1285,8 @@ func CheckLoadoutBudgetWithCatalyst(
 	}
 	bootByInst := make(map[string]UpgradeStep)
 	bootOrder := make([]string, 0)
+	postBootByInst := make(map[string]UpgradeStep)
+	postBootOrder := make([]string, 0)
 	for _, slot := range slots {
 		u := loadout[slot]
 		for _, bs := range u.BootstrapSteps {
@@ -1166,6 +1298,18 @@ func CheckLoadoutBudgetWithCatalyst(
 				if eqIlvl < bs.ToItemLevel {
 					summary.Affordable = false
 					return summary
+				}
+				continue
+			}
+			// If an appearance upgrade in bags relies on the equipped lower-track item (e.g. Champion
+			// belt 308 -> Hero bag belt 321 for 40 Hero crests), list the bag appearance step AFTER
+			// the equipped item so the shopping list reflects exact in-game upgrade order.
+			if bs.IsAppearance && u.CrestCost > 0 {
+				if prev, exists := postBootByInst[bs.InstanceID]; !exists {
+					postBootByInst[bs.InstanceID] = bs
+					postBootOrder = append(postBootOrder, bs.InstanceID)
+				} else if bs.ToItemLevel > prev.ToItemLevel {
+					postBootByInst[bs.InstanceID] = bs
 				}
 				continue
 			}
@@ -1190,6 +1334,15 @@ func CheckLoadoutBudgetWithCatalyst(
 
 	for _, slot := range slots {
 		u := loadout[slot]
+		if u.FodderCrestsSaved > 0 {
+			summary.FodderCrestsSaved += u.FodderCrestsSaved
+			if u.FodderSavedCurrency > 0 {
+				if summary.FodderCrestsSavedByCurrency == nil {
+					summary.FodderCrestsSavedByCurrency = make(map[int]int)
+				}
+				summary.FodderCrestsSavedByCurrency[u.FodderSavedCurrency] += u.FodderCrestsSaved
+			}
+		}
 		if u.Catalyzed {
 			catalystUsed++
 			trackName := ""
@@ -1229,6 +1382,18 @@ func CheckLoadoutBudgetWithCatalyst(
 			CrestCost:     u.CrestCost,
 			GoldCost:      u.GoldCost,
 		})
+	}
+
+	for _, instID := range postBootOrder {
+		if _, already := bootByInst[instID]; already {
+			continue
+		}
+		bs := postBootByInst[instID]
+		totalGold += bs.GoldCost
+		if bs.CrestCost > 0 {
+			requiredByCurrency[bs.CrestCurrency] += bs.CrestCost
+		}
+		summary.Steps = append(summary.Steps, bs)
 	}
 
 	summary.CatalystChargesSpent = catalystUsed
@@ -1313,6 +1478,10 @@ func CheckLoadoutBudgetWithCatalyst(
 		trades := (need + convYield - 1) / convYield
 		lowerNeeded := trades * convCost
 		lower := orderedTracks[idx-1]
+		if allowedUpConv != nil && !allowedUpConv[lower.TrackID] {
+			summary.Affordable = false
+			return summary
+		}
 
 		if bal[lower.CrestCurrencyID] >= lowerNeeded {
 			bal[lower.CrestCurrencyID] -= lowerNeeded

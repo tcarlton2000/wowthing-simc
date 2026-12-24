@@ -6,6 +6,7 @@ import { RaidbotsExport } from './components/RaidbotsExport';
 import { SimConfigurator } from './components/SimConfigurator';
 import { SimResults } from './components/SimResults';
 import type {
+  BagFodderOptions,
   CatalystOptions,
   CharacterProfile,
   HealthResponse,
@@ -29,6 +30,12 @@ const DEFAULT_TIER_APPEARANCE: TierAppearanceOptions = {
   enabled: false,
   tracks: ['Hero'],
   catalyzeForAppearances: false,
+};
+
+const DEFAULT_BAG_FODDER: BagFodderOptions = {
+  mode: 'off',
+  proactiveLeftovers: false,
+  holdFullPriceUntilAll9: false,
 };
 
 const DEFAULT_SETTINGS: SimSettings = {
@@ -80,6 +87,8 @@ export function App() {
   const [catalystOptions, setCatalystOptions] = useState<CatalystOptions>(DEFAULT_CATALYST);
   const [tierAppearanceOptions, setTierAppearanceOptions] =
     useState<TierAppearanceOptions>(DEFAULT_TIER_APPEARANCE);
+  const [bagFodderOptions, setBagFodderOptions] =
+    useState<BagFodderOptions>(DEFAULT_BAG_FODDER);
   const [availableCatalystCharges, setAvailableCatalystCharges] = useState<number>(0);
 
   const [submittingSim, setSubmittingSim] = useState(false);
@@ -382,6 +391,7 @@ export function App() {
         settings: simSettings,
         catalyst: catalystOptions,
         tierAppearance: tierAppearanceOptions,
+        bagFodder: bagFodderOptions,
         excludedInstanceIds: Array.from(excludedIds),
       });
       setActiveJob(job);
@@ -555,6 +565,7 @@ export function App() {
                 settings={simSettings}
                 catalyst={catalystOptions}
                 tierAppearance={tierAppearanceOptions}
+                bagFodder={bagFodderOptions}
                 availableCatalystCharges={availableCatalystCharges}
                 simcAvailable={Boolean(health?.simcOk)}
                 qeAvailable={Boolean(health?.qeOk)}
@@ -566,6 +577,7 @@ export function App() {
                 onSettingsChange={setSimSettings}
                 onCatalystChange={setCatalystOptions}
                 onTierAppearanceChange={setTierAppearanceOptions}
+                onBagFodderChange={setBagFodderOptions}
                 onRunSim={handleRunSim}
               />
             </div>

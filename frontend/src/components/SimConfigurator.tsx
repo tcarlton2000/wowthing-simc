@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
+  BagFodderMode,
+  BagFodderOptions,
   CatalystMinTrack,
   CatalystOptions,
   SimSettings,
@@ -94,6 +96,7 @@ interface SimConfiguratorProps {
   settings: SimSettings;
   catalyst?: CatalystOptions;
   tierAppearance?: TierAppearanceOptions;
+  bagFodder?: BagFodderOptions;
   availableCatalystCharges?: number;
   simcAvailable: boolean;
   qeAvailable?: boolean;
@@ -105,6 +108,7 @@ interface SimConfiguratorProps {
   onSettingsChange: (next: SimSettings) => void;
   onCatalystChange?: (next: CatalystOptions) => void;
   onTierAppearanceChange?: (next: TierAppearanceOptions) => void;
+  onBagFodderChange?: (next: BagFodderOptions) => void;
   onRunSim: () => void;
 }
 
@@ -119,6 +123,12 @@ const DEFAULT_TIER_APPEARANCE: TierAppearanceOptions = {
   enabled: false,
   tracks: ['Hero'],
   catalyzeForAppearances: false,
+};
+
+const DEFAULT_BAG_FODDER: BagFodderOptions = {
+  mode: 'off',
+  proactiveLeftovers: false,
+  holdFullPriceUntilAll9: false,
 };
 
 const UPGRADE_TRACK_OPTIONS: UpgradeTrackName[] = [
@@ -153,6 +163,7 @@ export function SimConfigurator({
   settings,
   catalyst = DEFAULT_CATALYST,
   tierAppearance = DEFAULT_TIER_APPEARANCE,
+  bagFodder = DEFAULT_BAG_FODDER,
   availableCatalystCharges = 0,
   simcAvailable,
   qeAvailable = false,
@@ -164,6 +175,7 @@ export function SimConfigurator({
   onSettingsChange,
   onCatalystChange,
   onTierAppearanceChange,
+  onBagFodderChange,
   onRunSim,
 }: SimConfiguratorProps) {
   const update = <K extends keyof SimSettings>(key: K, value: SimSettings[K]) => {
@@ -178,6 +190,23 @@ export function SimConfigurator({
   const updateTierAppearance = (patch: Partial<TierAppearanceOptions>) => {
     if (!onTierAppearanceChange) return;
     onTierAppearanceChange({ ...tierAppearance, ...patch });
+  };
+  const updateBagFodder = (patch: Partial<BagFodderOptions>) => {
+    if (!onBagFodderChange) return;
+    const nextMode: BagFodderMode = patch.mode ?? bagFodder.mode;
+    onBagFodderChange({
+      mode: nextMode,
+      proactiveLeftovers:
+        nextMode === 'off'
+          ? false
+          : nextMode === 'proactive'
+            ? true
+            : patch.proactiveLeftovers ?? Boolean(bagFodder.proactiveLeftovers),
+      holdFullPriceUntilAll9:
+        nextMode === 'strict'
+          ? patch.holdFullPriceUntilAll9 ?? Boolean(bagFodder.holdFullPriceUntilAll9)
+          : false,
+    });
   };
   const toggleTierAppearanceTrack = (track: UpgradeTrackName) => {
     if (!onTierAppearanceChange) return;
@@ -363,6 +392,100 @@ export function SimConfigurator({
                 track(s), prioritizing maxed 6/6 pieces.
               </p>
             </>
+          )}
+        </div>
+      )}
+
+      {onBagFodderChange && mode === 'all-currency' && (
+        <div style={{ marginTop: 14 }}>
+          <h3>Bag Fodder Crest Priority</h3>
+          <div className="field" style={{ marginBottom: 8 }}>
+            <label htmlFor="bag-fodder-mode">Long-Term Crest-Saving Strategy</label>
+            <select
+              id="bag-fodder-mode"
+              value={bagFodder.mode}
+              disabled={disabled}
+              onChange={(e) =>
+                updateBagFodder({ mode: e.target.value as BagFodderMode })
+              }
+            >
+              <option value="off">Off — Use bag fodder automatically when it improves DPS/HPS</option>
+              <option value="strict">Strict Priority — Discounted &amp; bag-fodder slots first</option>
+              <option value="prefer-savings">Prefer Crest Savings — Maximize higher-tier crests saved, then DPS/HPS</option>
+              <option value="proactive">Proactive Fodder Only — Spend leftover lower-tier crests on bag fodder</option>
+            </select>
+          </div>
+          <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
+            {bagFodder.mode === 'strict' && (
+              <>
+                Spends higher-tier crests only on slots already at the lower-track cap (e.g. 308 for
+                Hero) or discounted via bag fodder / 2H weapon fodder; full-price slots unlock only
+                once all discounted slots are maxed.
+                {tierAppearance.enabled &&
+                  ' Combined with Tier Appearance Priority: restricted to the 9 armor appearance slots.'}
+              </>
+            )}
+            {bagFodder.mode === 'prefer-savings' && (
+              <>
+                Evaluates all eligible slots, then picks the highest DPS/HPS among non-loss loadouts
+                that maximize higher-tier crests saved via bag fodder (including 2H weapon fodder).
+                {tierAppearance.enabled &&
+                  ' Combined with Tier Appearance Priority: restricted to the 9 armor appearance slots.'}
+              </>
+            )}
+            {bagFodder.mode === 'proactive' && (
+              <>
+                Runs normal DPS/HPS optimization, then spends leftover lower-tier crests (Champion,
+                Veteran, Adventurer) on unequipped bag fodder to raise slot watermarks toward 308 /
+                295 / 282 for future drops without changing equipped stats.
+                {tierAppearance.enabled &&
+                  ' Combined with Tier Appearance Priority: restricted to the 9 armor appearance slots.'}
+              </>
+            )}
+            {bagFodder.mode === 'off' && (
+              <>
+                Optional crest-saving strategy to prioritize slots with lower-track bag fodder or 2H
+                weapon fodder. Works on its own or combined with Tier Appearance Currency Priority.
+              </>
+            )}
+          </p>
+
+          {bagFodder.mode === 'strict' && tierAppearance.enabled && (
+            <>
+              <label className="checkbox-label" style={{ marginBottom: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(bagFodder.holdFullPriceUntilAll9)}
+                  disabled={disabled}
+                  onChange={(e) =>
+                    updateBagFodder({ holdFullPriceUntilAll9: e.target.checked })
+                  }
+                />
+                <span>
+                  Only spend full-price crests (without bag fodder) if available crests can finish all 9/9 appearance slots
+                </span>
+              </label>
+              <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
+                Saves leftover crests instead of upgrading non-fodder slots at full price whenever
+                9/9 tier appearances cannot be completed yet with your current gear and crests.
+              </p>
+            </>
+          )}
+
+          {(bagFodder.mode === 'strict' || bagFodder.mode === 'prefer-savings') && (
+            <label className="checkbox-label" style={{ marginBottom: 8 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(bagFodder.proactiveLeftovers)}
+                disabled={disabled}
+                onChange={(e) =>
+                  updateBagFodder({ proactiveLeftovers: e.target.checked })
+                }
+              />
+              <span>
+                Also spend leftover lower-tier crests proactively on bag fodder (for future drops &amp; slot caps)
+              </span>
+            </label>
           )}
         </div>
       )}

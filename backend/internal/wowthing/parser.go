@@ -20,6 +20,8 @@ const (
 	BonusTypeModifiedCraftingStat = 25
 	BonusTypeItemBonusListGroupID = 34
 	BonusTypeItemLimitCategoryID  = 35
+	BonusTypeBaseItemLevel        = 42
+	BonusTypePostSquishItemLevel  = 53
 )
 
 // UpgradeTrackNames maps wowthing sharedStringId values from constants.ts to readable track names.
@@ -201,6 +203,7 @@ func ParseItemMetadata(raw []byte, hash string) (*ItemMetadata, error) {
 		BonusToUpgrade:     make(map[int]UpgradeInfo),
 		BonusCraftedStat:   make(map[int]int),
 		BonusLimitCategory: make(map[int]int),
+		BonusItemLevel:     make(map[int]int),
 	}
 
 	for k, v := range doc.LimitCategories {
@@ -291,6 +294,14 @@ func ParseItemMetadata(raw []byte, hash string) (*ItemMetadata, error) {
 				}
 			case BonusTypeItemLimitCategoryID:
 				meta.BonusLimitCategory[bonusID] = b[1]
+			case BonusTypeBaseItemLevel:
+				if b[1] > 0 && meta.BonusItemLevel[bonusID] == 0 {
+					meta.BonusItemLevel[bonusID] = b[1]
+				}
+			case BonusTypePostSquishItemLevel:
+				if b[1] > 0 {
+					meta.BonusItemLevel[bonusID] = b[1]
+				}
 			}
 		}
 	}
@@ -753,6 +764,7 @@ func buildGearItem(
 	}
 
 	if itemMeta != nil {
+		staticBaseIlvl := 0
 		if si, ok := itemMeta.Items[itemID]; ok {
 			if si.Name != "" {
 				gi.Name = si.Name
@@ -762,6 +774,7 @@ func buildGearItem(
 			gi.SubclassID = si.SubclassID
 			gi.PrimaryStat = si.PrimaryStat
 			gi.Unique = si.Unique
+			staticBaseIlvl = si.ItemLevel
 			if si.LimitCategory > 0 {
 				gi.LimitCategory = si.LimitCategory
 				gi.LimitCount = itemMeta.LimitCategories[si.LimitCategory]
@@ -771,7 +784,8 @@ func buildGearItem(
 			}
 		}
 
-		// Inspect bonus IDs for upgrade track, crafted stats, and embellishment limit categories.
+		// Inspect bonus IDs for upgrade track, crafted stats, explicit ilvl, and embellishment limit categories.
+		bonusIlvl := 0
 		for _, bID := range gi.BonusIDs {
 			if upg, ok := itemMeta.BonusToUpgrade[bID]; ok {
 				copyUpg := upg
@@ -779,6 +793,9 @@ func buildGearItem(
 				if gi.Upgrade == nil || (copyUpg.CurrentSeason && !gi.Upgrade.CurrentSeason) {
 					gi.Upgrade = &copyUpg
 				}
+			}
+			if bIlvl := itemMeta.BonusItemLevel[bID]; bIlvl > bonusIlvl {
+				bonusIlvl = bIlvl
 			}
 			if stat, ok := itemMeta.BonusCraftedStat[bID]; ok {
 				gi.CraftedStats = append(gi.CraftedStats, stat)
@@ -794,6 +811,11 @@ func buildGearItem(
 					gi.LimitCount = limit
 				}
 			}
+		}
+		// If WoWthing reported 0 or the raw unscaled static base item level (e.g. 219 on a newly
+		// catalyzed/upgraded Hero 6/6 piece), recover the true item level from bonus IDs.
+		if bonusIlvl > 0 && (gi.ItemLevel == 0 || (staticBaseIlvl > 0 && gi.ItemLevel == staticBaseIlvl && bonusIlvl > gi.ItemLevel)) {
+			gi.ItemLevel = bonusIlvl
 		}
 	}
 

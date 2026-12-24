@@ -449,7 +449,11 @@ export function SimResults({
                         <td>
                           <strong>{cs.toItemName}</strong>
                           {cs.forAppearance && (
-                            <div className="small-muted">Tier appearance (after 4-piece)</div>
+                            <div className="small-muted">
+                              {cs.inBags
+                                ? 'Tier appearance in bags (after 4-piece)'
+                                : 'Tier appearance (after 4-piece)'}
+                            </div>
                           )}
                         </td>
                         <td>{cs.trackName || '—'}</td>
@@ -465,6 +469,11 @@ export function SimResults({
           {budgetSteps.length > 0 && (
             <>
               <h3 id="upgrade-list-heading">Upgrade Shopping List</h3>
+              {(result.winning.budget?.fodderCrestsSaved ?? 0) > 0 && (
+                <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
+                  Saved <strong>{result.winning.budget.fodderCrestsSaved}</strong> higher-tier crests via bag/2H fodder.
+                </p>
+              )}
               <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="upgrade-list-heading">
                 <table>
                   <caption className="sr-only">Upgrade shopping list</caption>
@@ -483,15 +492,29 @@ export function SimResults({
                       <tr key={`${st.instanceId}-${idx}`}>
                         <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
                           {st.slotName}
-                          {st.isBootstrap && <div className="small-muted">(bag fodder)</div>}
+                          {st.isAppearance ? (
+                            <div className="small-muted">(tier appearance)</div>
+                          ) : st.isProactiveFodder ? (
+                            <div className="small-muted">(proactive fodder)</div>
+                          ) : st.isBootstrap ? (
+                            <div className="small-muted">(bag fodder)</div>
+                          ) : null}
                         </th>
                         <td>
                           {st.itemName}
-                          {st.isBootstrap && (
+                          {st.isAppearance ? (
+                            <div className="small-muted">
+                              Upgrade in bags for tier appearance &amp; {st.toItemLevel} slot discount (not equipped)
+                            </div>
+                          ) : st.isProactiveFodder ? (
+                            <div className="small-muted">
+                              Upgrade in bags to raise slot discount to {st.toItemLevel} for future drops (not equipped)
+                            </div>
+                          ) : st.isBootstrap ? (
                             <div className="small-muted">
                               Upgrade first to unlock {st.toItemLevel} slot discount (not equipped)
                             </div>
-                          )}
+                          ) : null}
                         </td>
                         <td>
                           {st.trackName} {st.fromRank} → {st.toRank}

@@ -198,6 +198,12 @@ func (r *Runner) RunOptimization(
 		return nil, fmt.Errorf("no legal gear loadouts could be constructed for %s", char.Name)
 	}
 
+	bagFodderOpts := opts.BagFodder.Sanitize()
+	if opts.Mode != upgrades.ModeAllCurrency {
+		bagFodderOpts = upgrades.BagFodderOptions{Mode: upgrades.BagFodderOff}
+	}
+	preferFodderSavings := bagFodderOpts.IsPreferSavings()
+
 	totalCombos := len(gen.Candidates)
 	stageCandidates := gen.Candidates
 
@@ -216,7 +222,11 @@ func (r *Runner) RunOptimization(
 		}
 		warnings = append(warnings, res1.Warnings...)
 		stageCandidates = filterHealthyCandidates(stageCandidates, res1.ProfilesetDPS)
-		stageCandidates = selectTopCandidates(stageCandidates, res1.ProfilesetDPS, 36)
+		if preferFodderSavings {
+			stageCandidates = selectTopCandidatesForFodderSavings(stageCandidates, res1.ProfilesetDPS, res1.BaselineDPS, rules, 36)
+		} else {
+			stageCandidates = selectTopCandidates(stageCandidates, res1.ProfilesetDPS, 36)
+		}
 	}
 
 	// Stage 2: > 10 combos -> medium refinement screen -> top 10 (plus baseline = up to 11 for full Top-10 results)
@@ -229,7 +239,11 @@ func (r *Runner) RunOptimization(
 		}
 		warnings = append(warnings, res2.Warnings...)
 		stageCandidates = filterHealthyCandidates(stageCandidates, res2.ProfilesetDPS)
-		stageCandidates = selectTopCandidates(stageCandidates, res2.ProfilesetDPS, 10)
+		if preferFodderSavings {
+			stageCandidates = selectTopCandidatesForFodderSavings(stageCandidates, res2.ProfilesetDPS, res2.BaselineDPS, rules, 10)
+		} else {
+			stageCandidates = selectTopCandidates(stageCandidates, res2.ProfilesetDPS, 10)
+		}
 	}
 
 	// Stage 3: Final precision simulation on top <= 10 candidates at user's chosen target_error / iterations.
@@ -297,6 +311,18 @@ func (r *Runner) RunOptimization(
 	}
 
 	sort.SliceStable(ranked, func(i, j int) bool {
+		if preferFodderSavings {
+			iNonLoss := ranked[i].MeanDPS >= finalRes.BaselineDPS-1e-6
+			jNonLoss := ranked[j].MeanDPS >= finalRes.BaselineDPS-1e-6
+			if iNonLoss != jNonLoss {
+				return iNonLoss
+			}
+			if iNonLoss && jNonLoss {
+				if cmp := upgrades.CompareFodderCrestSavings(ranked[i].Budget, ranked[j].Budget, rules); cmp != 0 {
+					return cmp > 0
+				}
+			}
+		}
 		if ranked[i].MeanDPS != ranked[j].MeanDPS {
 			return ranked[i].MeanDPS > ranked[j].MeanDPS
 		}
@@ -332,6 +358,22 @@ func (r *Runner) RunOptimization(
 		topN[0].Swaps = computeSwaps(char.EquippedItems, winnerSlots)
 		ranked[0].Budget = updatedBudget
 		ranked[0].Swaps = topN[0].Swaps
+	}
+	if bagFodderOpts.HasProactive() {
+		armorOnly := false
+		if opts.TierAppearance.Enabled {
+			slotHW := upgrades.ResolveSlotHighWater(char)
+			plan := buildTierAppearancePlanForChar(char, rules, slotHW, opts)
+			armorOnly = plan.Active && loadoutTierAppUnsatisfied(winnerSlots, plan, rules) > 0
+		}
+		if updatedBudget, changed := upgrades.ApplyProactiveBagFodder(
+			char, winnerSlots, topN[0].Budget, opts.Mode, rules, opts.ExcludedInstanceIDs, armorOnly,
+			func(it wowthing.GearItem) bool { return IsArmorEquippable(it, char.ClassID) },
+			func(it wowthing.GearItem) bool { return ClassifyWeapon(it, char.ActiveSpecID) != "" },
+		); changed {
+			topN[0].Budget = updatedBudget
+			ranked[0].Budget = updatedBudget
+		}
 	}
 	altLoadouts := make([]map[int]upgrades.UpgradedItem, 0, len(topN)-1)
 	for _, rc := range topN[1:] {
@@ -799,6 +841,75 @@ func selectTopCandidates(cands []CandidateLoadout, scores map[string]float64, ke
 		return scores[cp[i].ID] > scores[cp[j].ID]
 	})
 	return cp[:keep]
+}
+
+// selectTopCandidatesForFodderSavings keeps the highest-DPS candidates among loadouts maximizing
+// higher-tier crest savings via bag fodder (that do not lose DPS vs baseline), plus up to 2 top
+// pure-DPS reference loadouts so Top Simulated Loadouts can display both side-by-side.
+func selectTopCandidatesForFodderSavings(
+	cands []CandidateLoadout,
+	scores map[string]float64,
+	baselineDPS float64,
+	rules upgrades.SeasonRules,
+	keep int,
+) []CandidateLoadout {
+	if len(cands) <= keep {
+		return cands
+	}
+	bySavings := append([]CandidateLoadout(nil), cands...)
+	sort.SliceStable(bySavings, func(i, j int) bool {
+		iNonLoss := scores[bySavings[i].ID] >= baselineDPS-1e-6
+		jNonLoss := scores[bySavings[j].ID] >= baselineDPS-1e-6
+		if iNonLoss != jNonLoss {
+			return iNonLoss
+		}
+		if iNonLoss && jNonLoss {
+			if cmp := upgrades.CompareFodderCrestSavings(bySavings[i].Budget, bySavings[j].Budget, rules); cmp != 0 {
+				return cmp > 0
+			}
+		}
+		return scores[bySavings[i].ID] > scores[bySavings[j].ID]
+	})
+	byDPS := append([]CandidateLoadout(nil), cands...)
+	sort.SliceStable(byDPS, func(i, j int) bool {
+		return scores[byDPS[i].ID] > scores[byDPS[j].ID]
+	})
+
+	refQuota := 2
+	if keep < 4 {
+		refQuota = 0
+	}
+	primaryLimit := keep - refQuota
+	out := make([]CandidateLoadout, 0, keep)
+	seen := make(map[string]bool, keep)
+	for _, c := range bySavings {
+		if len(out) >= primaryLimit {
+			break
+		}
+		seen[c.ID] = true
+		out = append(out, c)
+	}
+	for _, c := range byDPS {
+		if len(out) >= keep {
+			break
+		}
+		if seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		out = append(out, c)
+	}
+	for _, c := range bySavings {
+		if len(out) >= keep {
+			break
+		}
+		if seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		out = append(out, c)
+	}
+	return out
 }
 
 func computeSwaps(equipped map[int]wowthing.GearItem, winning map[int]upgrades.UpgradedItem) []GearSwap {

@@ -247,7 +247,25 @@ func (r *Runner) runQEOptimization(
 		})
 	}
 
+	bagFodderOpts := opts.BagFodder.Sanitize()
+	if opts.Mode != upgrades.ModeAllCurrency {
+		bagFodderOpts = upgrades.BagFodderOptions{Mode: upgrades.BagFodderOff}
+	}
+	preferFodderSavings := bagFodderOpts.IsPreferSavings()
+
 	sort.SliceStable(ranked, func(i, j int) bool {
+		if preferFodderSavings {
+			iNonLoss := ranked[i].MeanDPS >= qeResp.BaselineScore-1e-6
+			jNonLoss := ranked[j].MeanDPS >= qeResp.BaselineScore-1e-6
+			if iNonLoss != jNonLoss {
+				return iNonLoss
+			}
+			if iNonLoss && jNonLoss {
+				if cmp := upgrades.CompareFodderCrestSavings(ranked[i].Budget, ranked[j].Budget, rules); cmp != 0 {
+					return cmp > 0
+				}
+			}
+		}
 		if ranked[i].MeanDPS != ranked[j].MeanDPS {
 			return ranked[i].MeanDPS > ranked[j].MeanDPS
 		}
@@ -280,6 +298,22 @@ func (r *Runner) runQEOptimization(
 		topN[0].Swaps = computeSwaps(char.EquippedItems, winnerSlots)
 		ranked[0].Budget = updatedBudget
 		ranked[0].Swaps = topN[0].Swaps
+	}
+	if bagFodderOpts.HasProactive() {
+		armorOnly := false
+		if opts.TierAppearance.Enabled {
+			slotHW := upgrades.ResolveSlotHighWater(char)
+			plan := buildTierAppearancePlanForChar(char, rules, slotHW, opts)
+			armorOnly = plan.Active && loadoutTierAppUnsatisfied(winnerSlots, plan, rules) > 0
+		}
+		if updatedBudget, changed := upgrades.ApplyProactiveBagFodder(
+			char, winnerSlots, topN[0].Budget, opts.Mode, rules, opts.ExcludedInstanceIDs, armorOnly,
+			func(it wowthing.GearItem) bool { return IsArmorEquippable(it, char.ClassID) },
+			func(it wowthing.GearItem) bool { return ClassifyWeapon(it, char.ActiveSpecID) != "" },
+		); changed {
+			topN[0].Budget = updatedBudget
+			ranked[0].Budget = updatedBudget
+		}
 	}
 	altLoadouts := make([]map[int]upgrades.UpgradedItem, 0, len(topN)-1)
 	for _, rc := range topN[1:] {

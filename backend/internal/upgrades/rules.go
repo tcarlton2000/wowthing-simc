@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/tcarlton2000/wowthing-simc/backend/internal/db"
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
 )
 
 const DefaultSeasonKey = "midnight-s2"
@@ -129,6 +130,38 @@ func (r SeasonRules) TrackByCurrencyID(currencyID int) (TrackRule, bool) {
 		}
 	}
 	return TrackRule{}, false
+}
+
+// NormalizeCharacterItemLevels repairs missing or unscaled static base item levels (e.g. 0 or 219
+// reported by WoWthing right after catalyzing/upgrading) on current-season upgrade-track items using
+// the authoritative SeasonRules item-level ladder for that track and rank.
+func NormalizeCharacterItemLevels(char *wowthing.CharacterProfile, rules SeasonRules) {
+	if char == nil {
+		return
+	}
+	fixItem := func(it *wowthing.GearItem) {
+		if it.Upgrade == nil || !it.Upgrade.CurrentSeason || it.Upgrade.CurrentRank <= 0 {
+			return
+		}
+		tr, ok := rules.TrackByID(it.Upgrade.TrackID)
+		if !ok || len(tr.ItemLevels) == 0 || it.Upgrade.CurrentRank > len(tr.ItemLevels) {
+			return
+		}
+		expected := tr.ItemLevels[it.Upgrade.CurrentRank-1]
+		if expected <= 0 {
+			return
+		}
+		if it.ItemLevel <= 0 || it.ItemLevel < tr.ItemLevels[0]-5 {
+			it.ItemLevel = expected
+		}
+	}
+	for slot, it := range char.EquippedItems {
+		fixItem(&it)
+		char.EquippedItems[slot] = it
+	}
+	for i := range char.BagItems {
+		fixItem(&char.BagItems[i])
+	}
 }
 
 // LoadOrSeedRules loads active upgrade rules from SQLite, seeding Midnight S2 defaults on first boot.

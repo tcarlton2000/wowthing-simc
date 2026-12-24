@@ -655,5 +655,30 @@ func TestParseUserData_TimestampsAndRedirectModified(t *testing.T) {
 	}
 }
 
+func TestBuildGearItem_ResolvesBonusItemLevelWhenUnscaled(t *testing.T) {
+	itemMeta := &ItemMetadata{
+		Items: map[int]StaticItem{
+			271472: {ID: 271472, Name: "Baleful Grave-Knight's Gibbets", ClassID: 4, SubclassID: 4, InventoryType: InvShoulders, ItemLevel: 219},
+		},
+		BonusItemLevel: map[int]int{
+			12846: 321,
+		},
+		BonusToUpgrade:     map[int]UpgradeInfo{},
+		BonusCraftedStat:   map[int]int{},
+		BonusLimitCategory: map[int]int{},
+		LimitCategories:    map[int]int{},
+	}
+
+	// Both ilvl=0 and unscaled base ilvl=219 must resolve to 321 via bonus ID 12846.
+	g0 := buildGearItem("eq-3", "equipped", SlotShoulders, 0, 271472, 0, 4, 55, 0, []int{6652, 12846}, nil, nil, itemMeta)
+	if g0.ItemLevel != 321 {
+		t.Fatalf("expected ilvl=0 with bonus 12846 to resolve to 321, got %d", g0.ItemLevel)
+	}
+	g219 := buildGearItem("eq-3", "equipped", SlotShoulders, 0, 271472, 219, 4, 55, 0, []int{6652, 12846}, nil, nil, itemMeta)
+	if g219.ItemLevel != 321 {
+		t.Fatalf("expected unscaled base ilvl=219 with bonus 12846 to resolve to 321, got %d", g219.ItemLevel)
+	}
+}
+
 
 

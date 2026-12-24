@@ -127,9 +127,11 @@ func TestAllCurrencyMode_SharedBudgetAndUpConversionAndWarbandDiscount(t *testin
 	// Add a synthetic Warband achievement ID for Hero track to test 50% discount explicitly.
 	rules.Tracks[3].WarbandAchieveIDs = []int{99999}
 
-	// Two Champion items wanting 2 ranks each (4 ranks total = 80 Champion crests without discount).
-	helm := makeChampionItem("eq-1", wowthing.SlotHead, wowthing.InvHead, 1, 292)
-	chest := makeChampionItem("eq-5", wowthing.SlotChest, wowthing.InvChest, 1, 292)
+	// Two Champion items at rank 2 (295) wanting 2 ranks each to rank 4 (302) = 80 Champion crests without discount.
+	// Character has all equippable slots at >= 295 (outgrew Adventurer 282 & Veteran 295, so Adv->Vet->Champ
+	// up-conversion is unlocked, while Champion 308 discount is NOT unlocked).
+	helm := makeChampionItem("eq-1", wowthing.SlotHead, wowthing.InvHead, 2, 295)
+	chest := makeChampionItem("eq-5", wowthing.SlotChest, wowthing.InvChest, 2, 295)
 
 	char := wowthing.CharacterProfile{
 		Gold: 5000,
@@ -138,21 +140,36 @@ func TestAllCurrencyMode_SharedBudgetAndUpConversionAndWarbandDiscount(t *testin
 			3443: {CurrencyID: 3443, Quantity: 45},  // Veteran Mistcrest (+45 from Adv = 90 -> 2 trades = 30 Champion)
 			3444: {CurrencyID: 3444, Quantity: 50},  // Champion Mistcrest (+30 converted = 80 Champion!)
 		},
+		HighestItemLevel: map[int]int{
+			wowthing.RedundancyHead:     295,
+			wowthing.RedundancyNeck:     295,
+			wowthing.RedundancyShoulder: 295,
+			wowthing.RedundancyChest:    295,
+			wowthing.RedundancyWaist:    295,
+			wowthing.RedundancyLegs:     295,
+			wowthing.RedundancyFeet:     295,
+			wowthing.RedundancyWrist:    295,
+			wowthing.RedundancyHand:     295,
+			wowthing.RedundancyCloak:    295,
+			wowthing.RedundancyFinger:   295,
+			wowthing.RedundancyTrinket:  295,
+			wowthing.RedundancyTwohand:  295,
+		},
 	}
 	hw := ResolveSlotHighWater(char)
 
 	helmCands := CandidateUpgrades(helm, ModeAllCurrency, rules, hw, char)
 	chestCands := CandidateUpgrades(chest, ModeAllCurrency, rules, hw, char)
 
-	// Pick rank 3 (40 crests each -> 80 total Champion crests needed).
+	// Pick rank 4 (40 crests each -> 80 total Champion crests needed).
 	// Direct Champion=50, deficit=30 -> needs 2 trades (90 Veteran).
 	// Direct Veteran=45, deficit=45 -> needs 3 trades (135 Adventurer).
 	// Direct Adventurer=135 -> exact fit!
 	loadout := map[int]UpgradedItem{
-		wowthing.SlotHead:  helmCands[2],  // rank 3, 40 crests
-		wowthing.SlotChest: chestCands[2], // rank 3, 40 crests
+		wowthing.SlotHead:  helmCands[2],  // rank 4, 40 crests
+		wowthing.SlotChest: chestCands[2], // rank 4, 40 crests
 	}
-	summary := CheckLoadoutBudget(loadout, ModeAllCurrency, rules, char.Gold, char.Currencies)
+	summary := CheckLoadoutBudgetForChar(char, loadout, ModeAllCurrency, rules, hw, 0)
 	if !summary.Affordable {
 		t.Fatalf("expected chained up-conversion loadout to be affordable, got %+v", summary)
 	}
@@ -164,12 +181,12 @@ func TestAllCurrencyMode_SharedBudgetAndUpConversionAndWarbandDiscount(t *testin
 		t.Fatalf("unexpected conversion math: %+v", summary.Conversions)
 	}
 
-	// Pushing chest to rank 4 (total 100 Champion crests) must fail shared budget (no overdraft!).
+	// Pushing chest to rank 5 (total 100 Champion crests) must fail shared budget (no overdraft!).
 	overBudget := map[int]UpgradedItem{
 		wowthing.SlotHead:  helmCands[2],
 		wowthing.SlotChest: chestCands[3],
 	}
-	overSummary := CheckLoadoutBudget(overBudget, ModeAllCurrency, rules, char.Gold, char.Currencies)
+	overSummary := CheckLoadoutBudgetForChar(char, overBudget, ModeAllCurrency, rules, hw, 0)
 	if overSummary.Affordable {
 		t.Fatalf("expected over-budget shared loadout to be rejected, got %+v", overSummary)
 	}
@@ -513,15 +530,42 @@ func TestCandidateUpgrades_AllCurrencyPrunesIndividuallyUnaffordableCrestRanks(t
 		},
 	}
 	if got := MaxAffordableCrestsForTrack(974, rules, char.Currencies); got != 40 {
-		t.Fatalf("expected MaxAffordableCrestsForTrack(Hero)=40, got %d", got)
+		t.Fatalf("expected unrestricted MaxAffordableCrestsForTrack(Hero)=40, got %d", got)
 	}
-	cands := CandidateUpgrades(heroHelm, ModeAllCurrency, rules, map[int]int{}, char)
-	// Base (rank 1, 0 crests) + rank 2 (20 crests) + rank 3 (40 crests) = 3 variants; ranks 4..6 (60..100) pruned.
-	if len(cands) != 3 {
-		t.Fatalf("expected 3 affordable Hero variants (ranks 1..3), got %d: %+v", len(cands), cands)
+
+	// Without all slots >= 308 (character has NOT outgrown Champion), Champion -> Hero up-conversion
+	// is locked at Vaskarn, so only direct 25 Hero crests (1 rank, 20 crests) are available.
+	candsLocked := CandidateUpgrades(heroHelm, ModeAllCurrency, rules, map[int]int{}, char)
+	if len(candsLocked) != 2 || candsLocked[1].TargetRank != 2 || candsLocked[1].CrestCost != 20 {
+		t.Fatalf("expected locked Champion->Hero up-conversion to emit only ranks 1..2 (20 direct Hero crests), got %+v", candsLocked)
 	}
-	if cands[len(cands)-1].TargetRank != 3 || cands[len(cands)-1].CrestCost != 40 {
-		t.Fatalf("expected max emitted rank 3 at 40 crests, got %+v", cands[len(cands)-1])
+
+	// Once all equippable gear slots on this character are >= 308 (Champion cap), 45 Champion -> 15 Hero
+	// unlocks (+ 25 direct Hero = 40 Hero crests -> 2 ranks, 40 crests; ranks 4..6 pruned).
+	hwOutgrewChamp := map[int]int{
+		wowthing.RedundancyHead:     308,
+		wowthing.RedundancyNeck:     308,
+		wowthing.RedundancyShoulder: 308,
+		wowthing.RedundancyChest:    308,
+		wowthing.RedundancyWaist:    308,
+		wowthing.RedundancyLegs:     308,
+		wowthing.RedundancyFeet:     308,
+		wowthing.RedundancyWrist:    308,
+		wowthing.RedundancyHand:     308,
+		wowthing.RedundancyCloak:    308,
+		wowthing.RedundancyFinger:   308,
+		wowthing.RedundancyTrinket:  308,
+		wowthing.RedundancyTwohand:  308,
+	}
+	// Keep Head watermark at 305 in a separate check? No, with Head at 308 rank 2 (308) is 0-crest
+	// and rank 3 (311) is 20 crests, rank 4 (314) is 40 crests (4 variants: ranks 1..4)!
+	cands := CandidateUpgrades(heroHelm, ModeAllCurrency, rules, hwOutgrewChamp, char)
+	// Base (rank 1) + rank 2 (0 crests, Head HW=308) + rank 3 (20 crests) + rank 4 (40 crests) = 4 variants; ranks 5..6 pruned.
+	if len(cands) != 4 {
+		t.Fatalf("expected 4 affordable Hero variants (ranks 1..4) with Champion->Hero unlocked, got %d: %+v", len(cands), cands)
+	}
+	if cands[len(cands)-1].TargetRank != 4 || cands[len(cands)-1].CrestCost != 40 {
+		t.Fatalf("expected max emitted rank 4 at 40 crests, got %+v", cands[len(cands)-1])
 	}
 
 	// Zero crests anywhere -> only base un-upgraded variant emitted.
@@ -1075,6 +1119,455 @@ func TestTierAppearanceOptionsAndPlan(t *testing.T) {
 	}
 	if appStepCount != 2 {
 		t.Fatalf("expected exactly 2 CatalystSteps tagged ForAppearance=true, got %d (%+v)", appStepCount, budget.CatalystSteps)
+	}
+
+	// Slot-level appearance bootstrap:
+	// 1. Equipped Champion+Socket belt (292) + bag Hero belt (305) with Warband discounts:
+	//    Must emit BOTH 50 Hero (direct) + 0 Champ AND 10 Champ (equipped Champion->308) + 40 Hero (bag Hero->321)!
+	warbandAchieves := map[int]int64{62412: 1, 62414: 1}
+	champBelt := wowthing.GearItem{
+		InstanceID: "eq-6", Source: "equipped", Slot: wowthing.SlotWaist,
+		ItemID: 275513, Name: "Preyhunter's Sleek Belt", ItemLevel: 292, InventoryType: wowthing.InvWaist,
+		ClassID: 4, SubclassID: 2, BonusIDs: []int{champBonuses[0], 13695},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 973, TrackName: "Champion", CurrentRank: 1, MaxRank: 6,
+			BonusID: champBonuses[0], TrackBonusIDs: champBonuses, CurrentSeason: true,
+		},
+	}
+	bagHeroBelt := wowthing.GearItem{
+		InstanceID: "bag-hero-waist", Source: "bag", Slot: 1,
+		ItemID: 272245, Name: "Miststalker's Cinch", ItemLevel: 305, InventoryType: wowthing.InvWaist,
+		ClassID: 4, SubclassID: 2, BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	beltChar := wowthing.CharacterProfile{
+		ClassID:           11,
+		Gold:              5000,
+		CompletedAchieves: warbandAchieves,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444:               {CurrencyID: 3444, Quantity: 20},
+			3445:               {CurrencyID: 3445, Quantity: 100},
+			CatalystCurrencyID: {CurrencyID: CatalystCurrencyID, Quantity: 5},
+		},
+		EquippedItems: map[int]wowthing.GearItem{wowthing.SlotWaist: champBelt},
+		BagItems:      []wowthing.GearItem{bagHeroBelt},
+	}
+	beltHW := ResolveSlotHighWater(beltChar)
+	beltPlan := BuildTierAppearancePlan(beltChar, ModeAllCurrency, rules, beltHW, nil, appOpts, nil)
+	beltBootCands := TierAppearanceSlotBootstrapVariants(beltChar, champBelt, rules, beltHW, nil, beltPlan, nil)
+	if len(beltBootCands) != 2 {
+		t.Fatalf("expected 2 slot-appearance bootstrap variants (direct 50 Hero + Champ-first 10C+40H), got %d: %+v", len(beltBootCands), beltBootCands)
+	}
+	var champFirst *UpgradedItem
+	for i := range beltBootCands {
+		u := &beltBootCands[i]
+		if u.TargetItemLvl == 308 && u.CrestCost == 10 && len(u.BootstrapSteps) == 1 && u.BootstrapSteps[0].IsAppearance && u.BootstrapSteps[0].CrestCost == 40 {
+			champFirst = u
+		}
+	}
+	if champFirst == nil {
+		t.Fatalf("expected Champion-first 308 (10 Champ) + bag Hero 321 (40 Hero, IsAppearance) variant, got %+v", beltBootCands)
+	}
+	if !beltPlan.ChoiceSatisfiesSlot(wowthing.SlotWaist, *champFirst, rules) {
+		t.Fatalf("expected Champion belt with bag Hero 321 appearance bootstrap to satisfy Waist")
+	}
+	waistBudget := CheckLoadoutBudgetWithCatalyst(map[int]UpgradedItem{wowthing.SlotWaist: *champFirst}, ModeAllCurrency, rules, beltChar.Gold, beltChar.Currencies, 5)
+	if !waistBudget.Affordable || waistBudget.CrestsSpent[3444] != 10 || waistBudget.CrestsSpent[3445] != 40 || waistBudget.TotalGoldCost != 350 {
+		t.Fatalf("expected 10 Champ + 40 Hero + 350g, got %+v", waistBudget)
+	}
+	if len(waistBudget.Steps) != 2 || waistBudget.Steps[0].InstanceID != "eq-6" || !waistBudget.Steps[1].IsAppearance {
+		t.Fatalf("expected Champion equipped 308 step BEFORE bag Hero 321 appearance step, got %+v", waistBudget.Steps)
+	}
+
+	// ApplyAppearanceCatalyst with 4pc + Champion belt equipped + bag Hero belt 321 must catalyze the bag Hero belt (InBags=true)!
+	loadoutWithBagWaist := map[int]UpgradedItem{
+		wowthing.SlotHead:      makeUp(wowthing.SlotHead, wowthing.InvHead, 271528, "Druid Head", 6, 321, false, 0, ""),
+		wowthing.SlotHands:     makeUp(wowthing.SlotHands, wowthing.InvHands, 271529, "Druid Hands", 6, 321, false, 0, ""),
+		wowthing.SlotShoulders: makeUp(wowthing.SlotShoulders, wowthing.InvShoulders, 272244, "Mist Shoulders", 6, 321, true, 271526, "Enigmatic Dreamwatcher's Plumage"),
+		wowthing.SlotChest:     makeUp(wowthing.SlotChest, wowthing.InvChest, 275516, "Prey Chest", 6, 321, true, 271531, "Enigmatic Dreamwatcher's Lunar Raiment"),
+		wowthing.SlotWaist:     *champFirst,
+	}
+	_, bagCatBudget, bagCatChanged := ApplyAppearanceCatalyst(beltChar, loadoutWithBagWaist, ModeAllCurrency, rules, CatalystOptions{Enabled: true, MinTrack: "Hero", MaxCharges: 4}, appOpts)
+	if !bagCatChanged {
+		t.Fatalf("expected bag Hero belt to be catalyzed for Waist tier appearance after 4pc")
+	}
+	foundBagWaistCat := false
+	for _, cs := range bagCatBudget.CatalystSteps {
+		if cs.SlotName == "waist" && cs.InBags && cs.ForAppearance && cs.ToItemID == 271525 {
+			foundBagWaistCat = true
+		}
+	}
+	if !foundBagWaistCat {
+		t.Fatalf("expected InBags CatalystStep for Waist -> 271525, got %+v", bagCatBudget.CatalystSteps)
+	}
+
+	// 2. Dropped S2 Tier Hero Gloves in bags + BiS non-tier Hero Gloves equipped:
+	//    Upgrades dropped Tier Gloves to 321 (IsAppearance), upgrades BiS non-tier Gloves to 321 gold-only (0 Hero crests),
+	//    and ApplyAppearanceCatalyst spends 0 Catalyst charges on Hands!
+	bisHands := wowthing.GearItem{
+		InstanceID: "eq-bis-hands", Source: "equipped", Slot: wowthing.SlotHands,
+		ItemID: 272241, Name: "Miststalker's Grips", ItemLevel: 305, InventoryType: wowthing.InvHands,
+		ClassID: 4, SubclassID: 2, BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	bagTierHands := wowthing.GearItem{
+		InstanceID: "bag-tier-hands", Source: "bag", Slot: 2,
+		ItemID: 271529, Name: "Enigmatic Dreamwatcher's Gauntlets", ItemLevel: 305, InventoryType: wowthing.InvHands,
+		ClassID: 4, SubclassID: 2, BonusIDs: []int{heroBonuses[0]},
+		Upgrade: &wowthing.UpgradeInfo{
+			TrackID: 974, TrackName: "Hero", CurrentRank: 1, MaxRank: 6,
+			BonusID: heroBonuses[0], TrackBonusIDs: heroBonuses, CurrentSeason: true,
+		},
+	}
+	handsChar := beltChar
+	handsChar.EquippedItems = map[int]wowthing.GearItem{wowthing.SlotHands: bisHands}
+	handsChar.BagItems = []wowthing.GearItem{bagTierHands}
+	handsHW := ResolveSlotHighWater(handsChar)
+	handsPlan := BuildTierAppearancePlan(handsChar, ModeAllCurrency, rules, handsHW, nil, appOpts, nil)
+	handsBoot := TierAppearanceSlotBootstrapVariants(handsChar, bisHands, rules, handsHW, nil, handsPlan, nil)
+	if len(handsBoot) != 1 || handsBoot[0].TargetItemLvl != 321 || handsBoot[0].CrestCost != 0 ||
+		len(handsBoot[0].BootstrapSteps) != 1 || handsBoot[0].BootstrapSteps[0].ItemID != 271529 || !handsBoot[0].BootstrapSteps[0].IsAppearance {
+		t.Fatalf("expected BiS non-tier Hero Hands 321 (0 crests) via bag Tier Hands 321 (IsAppearance), got %+v", handsBoot)
+	}
+	// ApplyAppearanceCatalyst must spend 0 Catalyst charges on Hands since bag Tier Hands (271529) already gives the appearance!
+	loadoutWithBagTierHands := map[int]UpgradedItem{
+		wowthing.SlotHead:      makeUp(wowthing.SlotHead, wowthing.InvHead, 271528, "Druid Head", 6, 321, false, 0, ""),
+		wowthing.SlotShoulders: makeUp(wowthing.SlotShoulders, wowthing.InvShoulders, 271526, "Druid Shoulders", 6, 321, false, 0, ""),
+		wowthing.SlotChest:     makeUp(wowthing.SlotChest, wowthing.InvChest, 271531, "Druid Chest", 6, 321, false, 0, ""),
+		wowthing.SlotLegs:      makeUp(wowthing.SlotLegs, wowthing.InvLegs, 271527, "Druid Legs", 6, 321, false, 0, ""),
+		wowthing.SlotHands:     handsBoot[0],
+	}
+	if _, _, changed := ApplyAppearanceCatalyst(handsChar, loadoutWithBagTierHands, ModeAllCurrency, rules, CatalystOptions{Enabled: true, MinTrack: "Hero", MaxCharges: 4}, appOpts); changed {
+		t.Fatalf("expected 0 Catalyst charges spent on Hands when bag S2 Tier Gloves already unlocked the appearance")
+	}
+
+	// NormalizeCharacterItemLevels repairs unscaled base ilvl (219) on current-season Hero 6/6 shoulders -> 321,
+	// while leaving prior-season (CurrentSeason=false) items untouched.
+	andazari := wowthing.CharacterProfile{
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotShoulders: {
+				InstanceID: "eq-3", Source: "equipped", Slot: wowthing.SlotShoulders,
+				ItemID: 271472, Name: "Baleful Grave-Knight's Gibbets", ItemLevel: 219,
+				InventoryType: wowthing.InvShoulders,
+				Upgrade: &wowthing.UpgradeInfo{
+					TrackID: 974, TrackName: "Hero", CurrentRank: 6, MaxRank: 6,
+					BonusID: 12846, TrackBonusIDs: heroBonuses, CurrentSeason: true,
+				},
+			},
+		},
+		BagItems: []wowthing.GearItem{
+			{
+				InstanceID: "bag-old", Source: "bag", Slot: 1,
+				ItemID: 250000, Name: "Old Season Shoulders", ItemLevel: 219,
+				InventoryType: wowthing.InvShoulders,
+				Upgrade: &wowthing.UpgradeInfo{
+					TrackID: 974, TrackName: "Hero", CurrentRank: 6, MaxRank: 6,
+					CurrentSeason: false,
+				},
+			},
+		},
+	}
+	NormalizeCharacterItemLevels(&andazari, rules)
+	if andazari.EquippedItems[wowthing.SlotShoulders].ItemLevel != 321 {
+		t.Fatalf("expected current-season Hero 6/6 shoulders normalized from 219 to 321, got %d", andazari.EquippedItems[wowthing.SlotShoulders].ItemLevel)
+	}
+	if andazari.BagItems[0].ItemLevel != 219 {
+		t.Fatalf("expected prior-season item ilvl to remain untouched (219), got %d", andazari.BagItems[0].ItemLevel)
+	}
+}
+
+func TestCanUpConvertTrack_CharacterSpecificGatingVsAccountWarbandDiscount(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	advTrack, _ := rules.TrackByID(971)   // 282
+	vetTrack, _ := rules.TrackByID(972)   // 295
+	champTrack, _ := rules.TrackByID(973) // 308
+	heroTrack, _ := rules.TrackByID(974)  // 321
+
+	makeFullHW := func(ilvl int) map[int]int {
+		return map[int]int{
+			wowthing.RedundancyHead:     ilvl,
+			wowthing.RedundancyNeck:     ilvl,
+			wowthing.RedundancyShoulder: ilvl,
+			wowthing.RedundancyChest:    ilvl,
+			wowthing.RedundancyWaist:    ilvl,
+			wowthing.RedundancyLegs:     ilvl,
+			wowthing.RedundancyFeet:     ilvl,
+			wowthing.RedundancyWrist:    ilvl,
+			wowthing.RedundancyHand:     ilvl,
+			wowthing.RedundancyCloak:    ilvl,
+			wowthing.RedundancyFinger:   ilvl,
+			wowthing.RedundancyTrinket:  ilvl,
+			wowthing.RedundancyTwohand:  ilvl,
+		}
+	}
+
+	// 1. Reproduces Andazari (Unholy DK): has account-wide Warband discount achievements (62410..62414),
+	//    but personal gear has Finger2=282, Trinket2=292, Neck=295, rest >= 308.
+	//    - Warband 50% discount MUST still apply to Veteran/Champion/Hero (account-wide).
+	//    - Up-conversion MUST allow Adventurer->Veteran (all slots >= 282),
+	//      and MUST BLOCK Veteran->Champion (finger=282, trinket=292 < 295) AND Champion->Hero (< 308)!
+	andazariHW := makeFullHW(311)
+	andazariHW[wowthing.RedundancyFinger] = 282
+	andazariHW[wowthing.RedundancyTrinket] = 292
+	andazariHW[wowthing.RedundancyNeck] = 295
+
+	andazari := wowthing.CharacterProfile{
+		ClassID: 6, // Death Knight
+		Gold:    50000,
+		CompletedAchieves: map[int]int64{
+			62410: 1796000000, // Adventurer of the Mist
+			62411: 1796000000, // Veteran of the Mist
+			62412: 1796000000, // Champion of the Mist
+			62414: 1796000000, // Hero of the Mist
+		},
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3442: {CurrencyID: 3442, Quantity: 90}, // Adventurer -> 30 Veteran (ALLOWED)
+			3443: {CurrencyID: 3443, Quantity: 90}, // Veteran -> Champion (BLOCKED)
+			3444: {CurrencyID: 3444, Quantity: 90}, // Champion -> Hero (BLOCKED)
+			3445: {CurrencyID: 3445, Quantity: 0},  // Hero direct = 0
+		},
+	}
+
+	if !HasWarbandDiscount(andazari, champTrack, andazariHW) || !HasWarbandDiscount(andazari, heroTrack, andazariHW) {
+		t.Fatalf("expected account-wide Warband 50%% discount to remain active via CompletedAchieves")
+	}
+	if !CanUpConvertTrack(andazari, advTrack, andazariHW) {
+		t.Fatalf("expected Adventurer->Veteran up-conversion allowed when all slots >= 282")
+	}
+	if CanUpConvertTrack(andazari, vetTrack, andazariHW) {
+		t.Fatalf("expected Veteran->Champion up-conversion BLOCKED when Finger=282, Trinket=292 < 295")
+	}
+	if CanUpConvertTrack(andazari, champTrack, andazariHW) {
+		t.Fatalf("expected Champion->Hero up-conversion BLOCKED when Neck=295, Finger=282, Trinket=292 < 308")
+	}
+	if got := MaxAffordableCrestsForTrackForChar(andazari, heroTrack.TrackID, rules, andazariHW); got != 0 {
+		t.Fatalf("expected 0 affordable Hero crests when Champion->Hero is locked and direct Hero=0, got %d", got)
+	}
+	if got := MaxAffordableCrestsForTrackForChar(andazari, vetTrack.TrackID, rules, andazariHW); got != 120 {
+		t.Fatalf("expected 90 direct + 30 converted from 90 Adventurer = 120 Veteran crests, got %d", got)
+	}
+
+	// CheckLoadoutBudgetForChar must reject a Hero upgrade relying on Champion->Hero up-conversion.
+	heroLegs := makeHeroItem("eq-7", wowthing.SlotLegs, wowthing.InvLegs, 3, 311)
+	heroLegsUp := UpgradedItem{
+		BaseItem:      heroLegs,
+		TargetRank:    4,
+		TargetItemLvl: 314,
+		CrestCurrency: 3445,
+		CrestName:     "Hero Mistcrest",
+		CrestCost:     10,
+		GoldCost:      50,
+	}
+	blockedHero := CheckLoadoutBudgetForChar(andazari, map[int]UpgradedItem{wowthing.SlotLegs: heroLegsUp}, ModeAllCurrency, rules, andazariHW, 0)
+	if blockedHero.Affordable {
+		t.Fatalf("expected Hero upgrade needing Champion->Hero conversion to be rejected on Andazari, got %+v", blockedHero)
+	}
+
+	// Veteran upgrade exceeding direct 90 Veteran (needing 15 from Adventurer->Veteran) MUST succeed.
+	vetNeed100 := UpgradedItem{
+		BaseItem:      makeChampionItem("eq-vet", wowthing.SlotNeck, wowthing.InvNeck, 1, 292),
+		TargetRank:    2,
+		TargetItemLvl: 295,
+		CrestCurrency: 3443,
+		CrestName:     "Veteran Mistcrest",
+		CrestCost:     100,
+		GoldCost:      50,
+	}
+	allowedVet := CheckLoadoutBudgetForChar(andazari, map[int]UpgradedItem{wowthing.SlotNeck: vetNeed100}, ModeAllCurrency, rules, andazariHW, 0)
+	if !allowedVet.Affordable || len(allowedVet.Conversions) != 1 || allowedVet.Conversions[0].FromCurrencyID != 3442 {
+		t.Fatalf("expected Adventurer->Veteran up-conversion to succeed when all slots >= 282, got %+v", allowedVet)
+	}
+
+	// 2. Character with all 12 core slots + 2H >= 308 CAN cascade Veteran->Champion->Hero!
+	maxedChampHW := makeFullHW(308)
+	maxedChampChar := andazari
+	maxedChampChar.Currencies = map[int]wowthing.CurrencyBalance{
+		3443: {CurrencyID: 3443, Quantity: 135}, // 135 Veteran -> 45 Champion -> 15 Hero
+		3444: {CurrencyID: 3444, Quantity: 0},
+		3445: {CurrencyID: 3445, Quantity: 0},
+	}
+	allowedHero := CheckLoadoutBudgetForChar(maxedChampChar, map[int]UpgradedItem{wowthing.SlotLegs: heroLegsUp}, ModeAllCurrency, rules, maxedChampHW, 0)
+	if !allowedHero.Affordable || len(allowedHero.Conversions) != 2 {
+		t.Fatalf("expected cascading Vet->Champ->Hero conversion to succeed when all slots >= 308, got %+v", allowedHero)
+	}
+
+	// 3. Weapon-slot precision checks for CanUpConvertTrack:
+	// 3a. Dual-wield Rogue (ClassID 4) with 1x 308 dagger + 1x 295 dagger -> ResolveSlotHighWater stores 295 in RedundancyOnehandWeapon -> BLOCKED for Champion (308)!
+	rogueHW := makeFullHW(308)
+	delete(rogueHW, wowthing.RedundancyTwohand)
+	rogueHW[wowthing.RedundancyOnehandWeapon] = 295
+	if CanUpConvertTrack(wowthing.CharacterProfile{ClassID: 4}, champTrack, rogueHW) {
+		t.Fatalf("expected dual-wield Rogue with 2nd 1H=295 < 308 to be blocked from Champion->Hero up-conversion")
+	}
+	rogueHW[wowthing.RedundancyOnehandWeapon] = 308
+	if !CanUpConvertTrack(wowthing.CharacterProfile{ClassID: 4}, champTrack, rogueHW) {
+		t.Fatalf("expected dual-wield Rogue with two 308 1H weapons to unlock Champion->Hero up-conversion")
+	}
+
+	// 3b. Mage (ClassID 8, single-1H) with 308 1H sword + 295 Offhand (no 2H) -> BLOCKED!
+	mageHW := makeFullHW(308)
+	delete(mageHW, wowthing.RedundancyTwohand)
+	mageHW[wowthing.RedundancyOnehandWeapon] = 308
+	mageHW[wowthing.RedundancyOffhand] = 295
+	if CanUpConvertTrack(wowthing.CharacterProfile{ClassID: 8}, champTrack, mageHW) {
+		t.Fatalf("expected Mage with 308 1H + 295 Offhand (no 2H) to be blocked from Champion->Hero up-conversion")
+	}
+	mageHW[wowthing.RedundancyOffhand] = 308
+	if !CanUpConvertTrack(wowthing.CharacterProfile{ClassID: 8}, champTrack, mageHW) {
+		t.Fatalf("expected Mage with 308 1H + 308 Offhand to unlock Champion->Hero up-conversion")
+	}
+
+	// 3c. Prot Warrior (ClassID 1, dual-wield class) wearing 1x 308 1H + 1x 308 Shield (no 2H, no 2nd 1H):
+	// ResolveSlotHighWater sets RedundancyOnehandWeapon=0 because Warrior can DW, but EquippedItems has 308 1H + 308 Shield -> MUST BE ALLOWED!
+	protWar := wowthing.CharacterProfile{
+		ClassID: 1,
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotMainHand: {InstanceID: "mh", ItemID: 1, ItemLevel: 308, InventoryType: wowthing.InvOneHand},
+			wowthing.SlotOffHand:  {InstanceID: "oh", ItemID: 2, ItemLevel: 308, InventoryType: wowthing.InvOffHand},
+		},
+		HighestItemLevel: makeFullHW(308),
+	}
+	delete(protWar.HighestItemLevel, wowthing.RedundancyTwohand)
+	protWar.HighestItemLevel[wowthing.RedundancyOnehandWeapon] = 308
+	protWar.HighestItemLevel[wowthing.RedundancyOffhand] = 308
+	protHW := ResolveSlotHighWater(protWar)
+	if !CanUpConvertTrack(protWar, champTrack, protHW) {
+		t.Fatalf("expected Prot Warrior with 308 1H + 308 Shield to unlock Champion->Hero up-conversion (hw=%+v)", protHW)
+	}
+
+	// 4. Lower-track bag fodder bootstrapping (Champion 5/6 -> 6/6 saving Hero crests) MUST still work
+	//    even when Champion->Hero vendor up-conversion is locked!
+	heroBelt := makeHeroItem("eq-6", wowthing.SlotWaist, wowthing.InvWaist, 1, 305)
+	champBagBelt := makeChampionItem("bag-waist", 1, wowthing.InvWaist, 5, 305)
+	bootChar := wowthing.CharacterProfile{
+		ClassID: 6,
+		Gold:    5000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3444: {CurrencyID: 3444, Quantity: 20}, // Direct Champion crests; 0 Hero crests; vendor Champion->Hero LOCKED!
+		},
+		EquippedItems: map[int]wowthing.GearItem{wowthing.SlotWaist: heroBelt},
+		BagItems:      []wowthing.GearItem{champBagBelt},
+	}
+	bootHW := ResolveSlotHighWater(bootChar)
+	if CanUpConvertTrack(bootChar, champTrack, bootHW) {
+		t.Fatalf("expected Champion->Hero vendor up-conversion locked on bootChar")
+	}
+	foundBoot := false
+	for _, c := range CandidateUpgrades(heroBelt, ModeAllCurrency, rules, bootHW, bootChar) {
+		if c.TargetItemLvl == 308 && c.HasBootstrap() && c.CrestCost == 0 && len(c.BootstrapSteps) == 1 && c.BootstrapSteps[0].CrestCost == 20 {
+			foundBoot = true
+		}
+	}
+	if !foundBoot {
+		t.Fatalf("expected Champion bag-fodder slot bootstrap to remain available when Champion->Hero vendor conversion is locked")
+	}
+}
+
+func TestApplyAppearanceCatalyst_SkipsSlotWhenCharacterAlreadyOwnsCatalyzedAppearance(t *testing.T) {
+	rules := DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12841, 12842, 12843, 12844, 12845, 12846}
+
+	// Reproduces Zorajini (Shaman, ClassID 7):
+	// Already has 4pc tier AND already owns Ritual Drape of the Ophidian Oracle (271478, Hero 6/6 321) equipped in Back.
+	// Loadout swaps Back to Preyhunter's Rugged Stole (275524, Hero 6/6 321, gold-only) for better Resto stats.
+	// ApplyAppearanceCatalyst MUST NOT waste a Catalyst charge catalyzing Preyhunter's Rugged Stole
+	// because Zorajini already owns the 321 Ritual Drape appearance!
+	makeHeroArmor := func(inst, src string, slot, inv, itemID int, name string, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          name,
+			ItemLevel:     ilvl,
+			InventoryType: inv,
+			BonusIDs:      []int{heroBonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       974,
+				TrackName:     "Hero",
+				CurrentRank:   rank,
+				MaxRank:       6,
+				BonusID:       heroBonuses[rank-1],
+				TrackBonusIDs: heroBonuses,
+				CurrentSeason: true,
+			},
+		}
+	}
+
+	shaman := wowthing.CharacterProfile{
+		ClassID: 7, // Shaman
+		Gold:    10000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3378: {CurrencyID: 3378, Quantity: 4},
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotHead:      makeHeroArmor("eq-1", "equipped", wowthing.SlotHead, wowthing.InvHead, 271483, "Tier Head", 6, 321),
+			wowthing.SlotShoulders: makeHeroArmor("eq-3", "equipped", wowthing.SlotShoulders, wowthing.InvShoulders, 271481, "Tier Shoulders", 6, 321),
+			wowthing.SlotChest:     makeHeroArmor("eq-5", "equipped", wowthing.SlotChest, wowthing.InvChest, 271486, "Tier Chest", 6, 321),
+			wowthing.SlotLegs:      makeHeroArmor("eq-7", "equipped", wowthing.SlotLegs, wowthing.InvLegs, 271482, "Tier Legs", 6, 321),
+			wowthing.SlotBack:      makeHeroArmor("eq-15", "equipped", wowthing.SlotBack, wowthing.InvBack, 271478, "Ritual Drape of the Ophidian Oracle", 6, 321),
+		},
+		BagItems: []wowthing.GearItem{
+			makeHeroArmor("bag-back", "bag", 1, wowthing.InvBack, 275524, "Preyhunter's Rugged Stole", 1, 305),
+			makeHeroArmor("bag-hands", "bag", 2, wowthing.InvHands, 275506, "Preyhunter's Rugged Grips", 6, 321),
+		},
+	}
+
+	loadout := map[int]UpgradedItem{
+		wowthing.SlotHead:      {BaseItem: shaman.EquippedItems[wowthing.SlotHead], TargetRank: 6, TargetItemLvl: 321},
+		wowthing.SlotShoulders: {BaseItem: shaman.EquippedItems[wowthing.SlotShoulders], TargetRank: 6, TargetItemLvl: 321},
+		wowthing.SlotChest:     {BaseItem: shaman.EquippedItems[wowthing.SlotChest], TargetRank: 6, TargetItemLvl: 321},
+		wowthing.SlotLegs:      {BaseItem: shaman.EquippedItems[wowthing.SlotLegs], TargetRank: 6, TargetItemLvl: 321},
+		wowthing.SlotBack:      {BaseItem: shaman.BagItems[0], TargetRank: 6, TargetItemLvl: 321},
+		wowthing.SlotHands:     {BaseItem: shaman.BagItems[1], TargetRank: 6, TargetItemLvl: 321},
+	}
+
+	updated, budget, changed := ApplyAppearanceCatalyst(
+		shaman,
+		loadout,
+		ModeAllCurrency,
+		rules,
+		CatalystOptions{Enabled: true, MinTrack: "Hero", MaxCharges: 4},
+		TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}, CatalyzeForAppearances: true},
+	)
+	if !changed {
+		t.Fatalf("expected Hands (no catalyzed hands owned) to be catalyzed for appearance")
+	}
+	if budget.CatalystChargesSpent != 1 || len(budget.CatalystSteps) != 1 || budget.CatalystSteps[0].SlotName != "hands" {
+		t.Fatalf("expected ONLY Hands catalyzed (Back skipped because 321 Ritual Drape already owned), got %+v", budget.CatalystSteps)
+	}
+	if updated[wowthing.SlotBack].Catalyzed {
+		t.Fatalf("expected Back swap (Preyhunter's Rugged Stole) to stay uncatalyzed")
+	}
+
+	// However, if the owned Ritual Drape is only Champion 6/6 (308 = Heroic appearance) while the new
+	// Preyhunter's Rugged Stole is Hero 6/6 (321 = Mythic appearance), Back SHOULD still be catalyzed
+	// to unlock the higher Mythic appearance tier!
+	shamanLowerCat := shaman
+	shamanLowerCat.EquippedItems = make(map[int]wowthing.GearItem, len(shaman.EquippedItems))
+	for k, v := range shaman.EquippedItems {
+		shamanLowerCat.EquippedItems[k] = v
+	}
+	lowBack := shamanLowerCat.EquippedItems[wowthing.SlotBack]
+	lowBack.ItemLevel = 308
+	shamanLowerCat.EquippedItems[wowthing.SlotBack] = lowBack
+
+	updated2, budget2, changed2 := ApplyAppearanceCatalyst(
+		shamanLowerCat,
+		loadout,
+		ModeAllCurrency,
+		rules,
+		CatalystOptions{Enabled: true, MinTrack: "Hero", MaxCharges: 4},
+		TierAppearanceOptions{Enabled: true, Tracks: []string{"Hero"}, CatalyzeForAppearances: true},
+	)
+	if !changed2 || budget2.CatalystChargesSpent != 2 || !updated2[wowthing.SlotBack].Catalyzed {
+		t.Fatalf("expected 321 Back (Mythic appearance) to still catalyze when only a 308 (Heroic) Ritual Drape is owned, got %+v", budget2.CatalystSteps)
 	}
 }
 

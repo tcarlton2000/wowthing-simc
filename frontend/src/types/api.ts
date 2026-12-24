@@ -8,6 +8,14 @@ export interface TierAppearanceOptions {
   catalyzeForAppearances?: boolean;
 }
 
+export type BagFodderMode = 'off' | 'strict' | 'prefer-savings' | 'proactive';
+
+export interface BagFodderOptions {
+  mode: BagFodderMode;
+  proactiveLeftovers?: boolean;
+  holdFullPriceUntilAll9?: boolean;
+}
+
 export type CatalystMinTrack = 'Veteran' | 'Champion' | 'Hero' | 'Myth';
 
 export interface CatalystOptions {
@@ -27,6 +35,7 @@ export interface CatalystStep {
   trackName: string;
   itemLevel: number;
   forAppearance?: boolean;
+  inBags?: boolean;
 }
 
 export interface UpgradeInfo {
@@ -269,6 +278,8 @@ export interface UpgradeStep {
   crestCost: number;
   goldCost: number;
   isBootstrap?: boolean;
+  isAppearance?: boolean;
+  isProactiveFodder?: boolean;
 }
 
 export interface BudgetSummary {
@@ -279,6 +290,8 @@ export interface BudgetSummary {
   steps?: UpgradeStep[];
   catalystChargesSpent?: number;
   catalystSteps?: CatalystStep[];
+  fodderCrestsSaved?: number;
+  fodderCrestsSavedByCurrency?: Record<string, number>;
 }
 
 export interface RankedLoadout {

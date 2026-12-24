@@ -384,6 +384,7 @@ type ItemMetadata struct {
 	BonusToUpgrade     map[int]UpgradeInfo // bonusId -> track/rank/ordered bonusIds
 	BonusCraftedStat   map[int]int         // bonusId -> statType
 	BonusLimitCategory map[int]int         // bonusId -> limitCategoryId (detects embellishments!)
+	BonusItemLevel     map[int]int         // bonusId -> explicit item level (BaseItemLevel / PostSquishItemLevel)
 }
 
 type StaticItem struct {

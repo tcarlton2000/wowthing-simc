@@ -1,6 +1,7 @@
 package upgrades
 
 import (
+	"math"
 	"sort"
 	"strings"
 
@@ -316,10 +317,17 @@ func (p TierAppearancePlan) IsTargetItem(item wowthing.GearItem, rules SeasonRul
 }
 
 // ChoiceSatisfiesSlot reports whether equipping upgraded item u in one of the 9 tier-appearance
-// armor slots satisfies that slot's max-rank (6/6) requirement for p.RequiredMaxOrder.
+// armor slots satisfies that slot's max-rank (6/6) requirement for p.RequiredMaxOrder
+// (either directly via u, or via an IsAppearance bag bootstrap step upgrading a Hero/target-track
+// piece in that slot to 6/6).
 func (p TierAppearancePlan) ChoiceSatisfiesSlot(slot int, u UpgradedItem, rules SeasonRules) bool {
 	if !p.Active || !IsTierAppearanceSlot(slot) {
 		return true
+	}
+	for _, bs := range u.BootstrapSteps {
+		if bs.IsAppearance && p.RequiredMaxIlvl > 0 && bs.ToItemLevel >= p.RequiredMaxIlvl {
+			return true
+		}
 	}
 	track, itemSlot, ok := isEligibleTierAppearanceBaseItem(u.BaseItem, rules)
 	if !ok || itemSlot != slot {
@@ -333,6 +341,276 @@ func (p TierAppearancePlan) ChoiceSatisfiesSlot(slot int, u UpgradedItem, rules 
 		return maxRank > 0 && u.TargetRank >= maxRank
 	}
 	return false
+}
+
+// HasAppearanceBootstrap reports whether u includes a slot-level tier-appearance bag upgrade step.
+func (u UpgradedItem) HasAppearanceBootstrap() bool {
+	for _, bs := range u.BootstrapSteps {
+		if bs.IsAppearance {
+			return true
+		}
+	}
+	return false
+}
+
+// TierAppearanceSlotBootstrapVariants generates slot-level appearance upgrade variants for item in
+// one of the 9 tier-appearance armor slots when TierAppearancePlan is active:
+//   - Upgrades an alternate eligible target-track piece (e.g. a dropped S2 tier piece or bag Hero
+//     piece like Miststalker's Cinch) in the same slot to 6/6 (321) for the tier appearance & slot
+//     high-water mark, allowing item itself (e.g. a better-simming non-tier Hero off-piece, a
+//     Champion+Socket belt, or a crafted piece) to upgrade gold-only (0 Hero crests) and be equipped.
+//   - When item itself is an immediate lower-track piece (e.g. Champion belt 292->308), also emits
+//     the Hero-crest-saving order: upgrade equipped Champion to 6/6 (10 Champion crests) FIRST, then
+//     upgrade the bag Hero piece to 6/6 (40 Hero crests instead of 50).
+func TierAppearanceSlotBootstrapVariants(
+	char wowthing.CharacterProfile,
+	item wowthing.GearItem,
+	rules SeasonRules,
+	slotHighWater map[int]int,
+	excludedInstanceIDs map[string]bool,
+	plan TierAppearancePlan,
+	allowBagItem func(wowthing.GearItem) bool,
+) []UpgradedItem {
+	if !plan.Active {
+		return nil
+	}
+	slot := TierAppearanceSlotForInventoryType(item.InventoryType)
+	if slot == 0 {
+		return nil
+	}
+	// If the item itself is already a current-season Catalyst/tier piece on the top selected track,
+	// upgrading it directly already unlocks the appearance with 0 Catalyst charges.
+	itemTrack, _, itemEligible := isEligibleTierAppearanceBaseItem(item, rules)
+	if itemEligible && itemTrack.TierOrder >= plan.RequiredMaxOrder && IsCatalystResultItem(item.ItemID) {
+		return nil
+	}
+
+	rSlot, hasRSlot := wowthing.RedundancySlotForInventoryType(item.InventoryType)
+	if !hasRSlot {
+		return nil
+	}
+	slotHW := slotHighWater[rSlot]
+
+	// Find the best alternate target-track piece in the same slot (preferring already-tier/catalyzed
+	// pieces first so 0 Catalyst charges are needed, then highest current rank).
+	type altAppCand struct {
+		item       wowthing.GearItem
+		track      TrackRule
+		maxRank    int
+		maxIlvl    int
+		isCatItem  bool
+	}
+	var bestAlt *altAppCand
+	consider := func(cand wowthing.GearItem) {
+		if cand.ItemID <= 0 || cand.InstanceID == item.InstanceID {
+			return
+		}
+		tr, cSlot, ok := isEligibleTierAppearanceBaseItem(cand, rules)
+		if !ok || cSlot != slot || tr.TierOrder != plan.RequiredMaxOrder {
+			return
+		}
+		maxRank := effectiveMaxRankForTrack(cand, tr)
+		if maxRank <= 0 || cand.Upgrade.CurrentRank >= maxRank {
+			return
+		}
+		maxIlvl := rankItemLevel(tr, cand.ItemLevel, cand.Upgrade.CurrentRank, maxRank)
+		if maxIlvl <= 0 {
+			return
+		}
+		// If item itself is already a target-track piece, only bootstrap via an alternate piece if
+		// the alternate is already a Catalyst/tier appearance piece (saving a Catalyst charge).
+		if itemEligible && itemTrack.TierOrder >= plan.RequiredMaxOrder && !IsCatalystResultItem(cand.ItemID) {
+			return
+		}
+		isCat := IsCatalystResultItem(cand.ItemID)
+		if bestAlt == nil ||
+			(isCat && !bestAlt.isCatItem) ||
+			(isCat == bestAlt.isCatItem && cand.Upgrade.CurrentRank > bestAlt.item.Upgrade.CurrentRank) ||
+			(isCat == bestAlt.isCatItem && cand.Upgrade.CurrentRank == bestAlt.item.Upgrade.CurrentRank && cand.InstanceID < bestAlt.item.InstanceID) {
+			bestAlt = &altAppCand{
+				item:      cand,
+				track:     tr,
+				maxRank:   maxRank,
+				maxIlvl:   maxIlvl,
+				isCatItem: isCat,
+			}
+		}
+	}
+	for _, eq := range char.EquippedItems {
+		consider(eq)
+	}
+	for _, bg := range char.BagItems {
+		if excludedInstanceIDs[bg.InstanceID] {
+			continue
+		}
+		if allowBagItem != nil && !allowBagItem(bg) {
+			continue
+		}
+		consider(bg)
+	}
+	if bestAlt == nil {
+		return nil
+	}
+
+	app := *bestAlt
+	appWarband := HasWarbandDiscount(char, app.track, slotHighWater)
+	maxAppCrests := MaxAffordableCrestsForTrackForChar(char, app.track.TrackID, rules, slotHighWater)
+
+	calcUpgradeCost := func(it wowthing.GearItem, tr TrackRule, toRank, effectiveHW int, warband bool) (int, int64, int) {
+		crests := 0
+		var gold int64
+		targetIlvl := it.ItemLevel
+		if it.Upgrade == nil || toRank <= it.Upgrade.CurrentRank {
+			return 0, 0, targetIlvl
+		}
+		for r := it.Upgrade.CurrentRank + 1; r <= toRank; r++ {
+			ilvl := rankItemLevel(tr, it.ItemLevel, it.Upgrade.CurrentRank, r)
+			if ilvl > effectiveHW {
+				step := tr.CrestsPerRank
+				if warband && rules.WarbandDiscountPct > 0 {
+					step = int(math.Floor(float64(step) * float64(100-rules.WarbandDiscountPct) / 100.0))
+				}
+				crests += step
+			}
+			gold += tr.GoldPerRank
+			targetIlvl = ilvl
+		}
+		return crests, gold, targetIlvl
+	}
+
+	// Determine what rank/ilvl the equipped item itself can reach for 0 crests once app raises HW -> app.maxIlvl.
+	itemTargetRank := 0
+	itemTargetIlvl := item.ItemLevel
+	var itemGoldZeroCrest int64
+	itemTargetBonus := append([]int(nil), item.BonusIDs...)
+	var itemTrackRule TrackRule
+	hasItemTrack := false
+	if item.Upgrade != nil && item.Upgrade.CurrentSeason {
+		if tr, ok := rules.TrackByID(item.Upgrade.TrackID); ok {
+			hasItemTrack = true
+			itemTrackRule = tr
+			maxR := effectiveMaxRankForTrack(item, tr)
+			itemTargetRank = item.Upgrade.CurrentRank
+			for r := item.Upgrade.CurrentRank + 1; r <= maxR; r++ {
+				ilvl := rankItemLevel(tr, item.ItemLevel, item.Upgrade.CurrentRank, r)
+				if ilvl > app.maxIlvl {
+					break
+				}
+				itemTargetRank = r
+				itemTargetIlvl = ilvl
+				itemGoldZeroCrest += tr.GoldPerRank
+			}
+			if itemTargetRank > item.Upgrade.CurrentRank {
+				itemTargetBonus = replaceUpgradeBonusID(item.BonusIDs, item.Upgrade, itemTargetRank)
+			}
+		}
+	}
+
+	var out []UpgradedItem
+
+	// Path A: Upgrade bag/alt appearance piece directly (slotHW -> app.maxIlvl), then upgrade equipped item gold-only (0 crests).
+	appDirectCrests, appDirectGold, _ := calcUpgradeCost(app.item, app.track, app.maxRank, slotHW, appWarband)
+	if appDirectCrests <= maxAppCrests && char.Gold >= appDirectGold+itemGoldZeroCrest {
+		appStep := UpgradeStep{
+			InstanceID:    app.item.InstanceID,
+			ItemID:        app.item.ItemID,
+			ItemName:      app.item.Name,
+			SlotName:      wowthing.SlotName(slot),
+			TrackName:     app.track.Name,
+			FromRank:      app.item.Upgrade.CurrentRank,
+			ToRank:        app.maxRank,
+			FromItemLevel: app.item.ItemLevel,
+			ToItemLevel:   app.maxIlvl,
+			CrestCurrency: app.track.CrestCurrencyID,
+			CrestName:     app.track.CrestName,
+			CrestCost:     appDirectCrests,
+			GoldCost:      appDirectGold,
+			IsBootstrap:   true,
+			IsAppearance:  true,
+		}
+		out = append(out, UpgradedItem{
+			BaseItem:       item,
+			TargetRank:     itemTargetRank,
+			TargetItemLvl:  itemTargetIlvl,
+			TargetBonusIDs: itemTargetBonus,
+			CrestCurrency:  itemTrackRule.CrestCurrencyID,
+			CrestName:      itemTrackRule.CrestName,
+			CrestCost:      0,
+			GoldCost:       itemGoldZeroCrest,
+			BootstrapSteps: []UpgradeStep{appStep},
+		})
+	}
+
+	// Path B: Lower-track fodder bootstrap for appItem (e.g. Champion 6/6 -> 308 saves 10 Hero crests on Hero appItem):
+	//   - If item itself is the Champion piece (e.g. equipped Preyhunter's Sleek Belt 292->308),
+	//     upgrade equipped Champion item FIRST (10 Champion crests), then upgrade bag Hero item (40 Hero crests)!
+	//   - Otherwise, prepend the Champion bag fodder step before the bag Hero appearance step.
+	if bootIlvl, bootSteps := findSlotBootstrapPlan(char, app.item, rSlot, app.track, rules, slotHighWater, appWarband); bootIlvl > slotHW && len(bootSteps) > 0 {
+		appBootCrests, appBootGold, _ := calcUpgradeCost(app.item, app.track, app.maxRank, bootIlvl, appWarband)
+		if appBootCrests < appDirectCrests && appBootCrests <= maxAppCrests {
+			appBootStep := UpgradeStep{
+				InstanceID:    app.item.InstanceID,
+				ItemID:        app.item.ItemID,
+				ItemName:      app.item.Name,
+				SlotName:      wowthing.SlotName(slot),
+				TrackName:     app.track.Name,
+				FromRank:      app.item.Upgrade.CurrentRank,
+				ToRank:        app.maxRank,
+				FromItemLevel: app.item.ItemLevel,
+				ToItemLevel:   app.maxIlvl,
+				CrestCurrency: app.track.CrestCurrencyID,
+				CrestName:     app.track.CrestName,
+				CrestCost:     appBootCrests,
+				GoldCost:      appBootGold,
+				IsBootstrap:   true,
+				IsAppearance:  true,
+			}
+
+			// Check if item itself IS the lower-track piece bootstrapping appItem (e.g. equipped Champion belt!).
+			if hasItemTrack && itemTrackRule.TierOrder == app.track.TierOrder-1 && len(bootSteps) == 1 && bootSteps[0].InstanceID == item.InstanceID {
+				itemWarband := HasWarbandDiscount(char, itemTrackRule, slotHighWater)
+				itemBootCrests, itemBootGold, _ := calcUpgradeCost(item, itemTrackRule, itemTargetRank, slotHW, itemWarband)
+				maxLowerCrests := MaxAffordableCrestsForTrackForChar(char, itemTrackRule.TrackID, rules, slotHighWater)
+				if itemBootCrests <= maxLowerCrests && char.Gold >= itemBootGold+appBootGold {
+					out = append(out, UpgradedItem{
+						BaseItem:       item,
+						TargetRank:     itemTargetRank,
+						TargetItemLvl:  itemTargetIlvl,
+						TargetBonusIDs: itemTargetBonus,
+						CrestCurrency:  itemTrackRule.CrestCurrencyID,
+						CrestName:      itemTrackRule.CrestName,
+						CrestCost:      itemBootCrests,
+						GoldCost:       itemBootGold,
+						WarbandDisc:    itemWarband && itemBootCrests > 0,
+						BootstrapSteps: []UpgradeStep{appBootStep},
+					})
+				}
+			} else {
+				var fodderGold int64
+				for _, bs := range bootSteps {
+					fodderGold += bs.GoldCost
+				}
+				if char.Gold >= fodderGold+appBootGold+itemGoldZeroCrest {
+					combined := make([]UpgradeStep, 0, len(bootSteps)+1)
+					combined = append(combined, bootSteps...)
+					combined = append(combined, appBootStep)
+					out = append(out, UpgradedItem{
+						BaseItem:       item,
+						TargetRank:     itemTargetRank,
+						TargetItemLvl:  itemTargetIlvl,
+						TargetBonusIDs: itemTargetBonus,
+						CrestCurrency:  itemTrackRule.CrestCurrencyID,
+						CrestName:      itemTrackRule.CrestName,
+						CrestCost:      0,
+						GoldCost:       itemGoldZeroCrest,
+						BootstrapSteps: combined,
+					})
+				}
+			}
+		}
+	}
+
+	return out
 }
 
 // IsUnmaxedTargetChoice reports whether u is a target-track tier-appearance item that has NOT
@@ -349,10 +627,29 @@ func (p TierAppearancePlan) IsUnmaxedTargetChoice(u UpgradedItem, rules SeasonRu
 	return maxRank > 0 && u.TargetRank < maxRank
 }
 
+// appearanceDifficultyTier maps a Midnight S2 seasonal item level to its transmog appearance tier:
+// 1=LFR (279-289), 2=Normal (292-302), 3=Heroic (305-315), 4=Mythic (318+).
+func appearanceDifficultyTier(ilvl int) int {
+	switch {
+	case ilvl >= 318:
+		return 4
+	case ilvl >= 305:
+		return 3
+	case ilvl >= 292:
+		return 2
+	case ilvl >= 279:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // ApplyAppearanceCatalyst spends leftover Matrix Catalyst charges on eligible non-catalyzed armor
 // pieces across all 9 tier-appearance slots strictly AFTER the loadout has achieved 4-piece class
 // tier set bonus. Because Midnight S2 Matrix Catalyst preserves exact secondary stats and sockets
 // via redirected_base_stats, catalyzing non-set slots or a 5th tier slot never changes DPS/HPS.
+// Skips any slot where the character already owns a catalyzed/tier piece covering the same (or higher)
+// transmog appearance tier (e.g., already owning a 321 Ritual Drape when swapping to an off-piece cloak).
 // Returns the updated slot map, updated BudgetSummary, and whether any appearance conversions were applied.
 func ApplyAppearanceCatalyst(
 	char wowthing.CharacterProfile,
@@ -395,18 +692,61 @@ func ApplyAppearanceCatalyst(
 		return loadout, BudgetSummary{}, false
 	}
 
+	// Track the highest transmog appearance tier already owned as a current-season Catalyst/tier piece
+	// per armor slot across equipped items, bags, and loadout/bootstrap targets so we never waste a
+	// Catalyst charge duplicating an appearance the character already owns.
+	ownedCatTierBySlot := make(map[int]int, len(TierAppearanceSlots))
+	recordOwnedCat := func(slot, itemID, ilvl int) {
+		if slot == 0 || !IsCatalystResultItem(itemID) {
+			return
+		}
+		if t := appearanceDifficultyTier(ilvl); t > ownedCatTierBySlot[slot] {
+			ownedCatTierBySlot[slot] = t
+		}
+	}
+	for _, it := range char.EquippedItems {
+		if it.ItemID > 0 {
+			recordOwnedCat(TierAppearanceSlotForInventoryType(it.InventoryType), it.ItemID, it.ItemLevel)
+		}
+	}
+	for _, it := range char.BagItems {
+		if it.ItemID > 0 {
+			recordOwnedCat(TierAppearanceSlotForInventoryType(it.InventoryType), it.ItemID, it.ItemLevel)
+		}
+	}
+	for slot, u := range loadout {
+		if u.Catalyzed || IsCatalystResultItem(u.EffectiveItemID()) {
+			recordOwnedCat(slot, u.EffectiveItemID(), u.TargetItemLvl)
+		}
+		for _, bs := range u.BootstrapSteps {
+			if IsCatalystResultItem(bs.ItemID) {
+				recordOwnedCat(slot, bs.ItemID, bs.ToItemLevel)
+			}
+		}
+	}
+
 	selectedNames := make(map[string]bool, len(s.Tracks))
 	for _, name := range s.Tracks {
 		selectedNames[strings.ToLower(name)] = true
 	}
 
+	minCatOrder := 2
+	if catalystOpts.Enabled {
+		if m := minCatalystTierOrder(catalystOpts.Sanitize().MinTrack); m > minCatOrder {
+			minCatOrder = m
+		}
+	}
+
 	type candidateSlot struct {
-		slot        int
-		item        UpgradedItem
-		def         TierItemDef
-		isMaxRank   bool
-		isTierSlot  bool
-		orderIndex  int
+		slot       int
+		item       UpgradedItem
+		bagStep    *UpgradeStep // non-nil when catalyzing an appearance-bootstrapped bag item instead of equipped item
+		def        TierItemDef
+		isMaxRank  bool
+		targetIlvl int
+		targetRank int
+		isTierSlot bool
+		orderIndex int
 	}
 	var cands []candidateSlot
 	for idx, slot := range TierAppearanceSlots {
@@ -414,30 +754,73 @@ func ApplyAppearanceCatalyst(
 		if !ok || u.BaseItem.ItemID <= 0 {
 			continue
 		}
+		// If the equipped item is already catalyzed / a tier appearance item, or if a bag appearance
+		// upgrade in this slot already used a Catalyst/tier item, this slot needs 0 Catalyst charges!
 		if u.Catalyzed || IsCatalystResultItem(u.EffectiveItemID()) {
 			continue
 		}
-		track, itemSlot, eligible := isEligibleTierAppearanceBaseItem(u.BaseItem, rules)
-		if !eligible || itemSlot != slot {
+		bagHasCatResult := false
+		var bagAppStep *UpgradeStep
+		for bi := range u.BootstrapSteps {
+			bs := &u.BootstrapSteps[bi]
+			if bs.IsAppearance {
+				if IsCatalystResultItem(bs.ItemID) {
+					bagHasCatResult = true
+					break
+				}
+				bagAppStep = bs
+			}
+		}
+		if bagHasCatResult {
 			continue
 		}
-		// Matrix Catalyst in WoW requires Veteran track or higher (TierOrder >= 2).
-		if track.TierOrder < 2 || !selectedNames[strings.ToLower(track.Name)] {
-			continue
-		}
+
 		def, hasDef := CatalystItemForClassAndSlot(char.ClassID, slot)
 		if !hasDef {
 			continue
 		}
-		maxRank := effectiveMaxRankForTrack(u.BaseItem, track)
-		cands = append(cands, candidateSlot{
-			slot:       slot,
-			item:       u,
-			def:        def,
-			isMaxRank:  maxRank > 0 && u.TargetRank >= maxRank,
-			isTierSlot: IsTierSlot(slot),
-			orderIndex: idx,
-		})
+
+		if track, itemSlot, eligible := isEligibleTierAppearanceBaseItem(u.BaseItem, rules); eligible && itemSlot == slot &&
+			track.TierOrder >= minCatOrder && selectedNames[strings.ToLower(track.Name)] {
+			if ownedCatTierBySlot[slot] >= appearanceDifficultyTier(u.TargetItemLvl) && ownedCatTierBySlot[slot] > 0 {
+				continue
+			}
+			maxRank := effectiveMaxRankForTrack(u.BaseItem, track)
+			cands = append(cands, candidateSlot{
+				slot:       slot,
+				item:       u,
+				def:        def,
+				isMaxRank:  maxRank > 0 && u.TargetRank >= maxRank,
+				targetIlvl: u.TargetItemLvl,
+				targetRank: u.TargetRank,
+				isTierSlot: IsTierSlot(slot),
+				orderIndex: idx,
+			})
+			continue
+		}
+
+		// Equipped item isn't an eligible Catalyst target (e.g. Champion+Socket belt or Crafted belt),
+		// but we upgraded an eligible Hero piece in bags for this slot's appearance: catalyze that bag piece!
+		if bagAppStep != nil {
+			if ownedCatTierBySlot[slot] >= appearanceDifficultyTier(bagAppStep.ToItemLevel) && ownedCatTierBySlot[slot] > 0 {
+				continue
+			}
+			if tr, okTr := rules.TrackByCurrencyID(bagAppStep.CrestCurrency); okTr &&
+				tr.TierOrder >= minCatOrder && selectedNames[strings.ToLower(tr.Name)] {
+				maxRank := len(tr.ItemLevels)
+				cands = append(cands, candidateSlot{
+					slot:       slot,
+					item:       u,
+					bagStep:    bagAppStep,
+					def:        def,
+					isMaxRank:  maxRank > 0 && bagAppStep.ToRank >= maxRank,
+					targetIlvl: bagAppStep.ToItemLevel,
+					targetRank: bagAppStep.ToRank,
+					isTierSlot: IsTierSlot(slot),
+					orderIndex: idx,
+				})
+			}
+		}
 	}
 	if len(cands) == 0 {
 		return loadout, BudgetSummary{}, false
@@ -449,11 +832,11 @@ func ApplyAppearanceCatalyst(
 		if cands[i].isMaxRank != cands[j].isMaxRank {
 			return cands[i].isMaxRank
 		}
-		if cands[i].item.TargetItemLvl != cands[j].item.TargetItemLvl {
-			return cands[i].item.TargetItemLvl > cands[j].item.TargetItemLvl
+		if cands[i].targetIlvl != cands[j].targetIlvl {
+			return cands[i].targetIlvl > cands[j].targetIlvl
 		}
-		if cands[i].item.TargetRank != cands[j].item.TargetRank {
-			return cands[i].item.TargetRank > cands[j].item.TargetRank
+		if cands[i].targetRank != cands[j].targetRank {
+			return cands[i].targetRank > cands[j].targetRank
 		}
 		if cands[i].isTierSlot != cands[j].isTierSlot {
 			return cands[i].isTierSlot
@@ -467,10 +850,27 @@ func ApplyAppearanceCatalyst(
 	}
 
 	appearanceInstIDs := make(map[string]bool, remaining)
+	var bagCatalystSteps []CatalystStep
 	applied := 0
 	for _, c := range cands {
 		if applied >= remaining {
 			break
+		}
+		if c.bagStep != nil {
+			bagCatalystSteps = append(bagCatalystSteps, CatalystStep{
+				InstanceID:    c.bagStep.InstanceID,
+				SlotName:      wowthing.SlotName(c.slot),
+				FromItemID:    c.bagStep.ItemID,
+				FromItemName:  c.bagStep.ItemName,
+				ToItemID:      c.def.ItemID,
+				ToItemName:    c.def.Name,
+				TrackName:     c.bagStep.TrackName,
+				ItemLevel:     c.bagStep.ToItemLevel,
+				ForAppearance: true,
+				InBags:        true,
+			})
+			applied++
+			continue
 		}
 		u := c.item
 		u.Catalyzed = true
@@ -485,11 +885,15 @@ func ApplyAppearanceCatalyst(
 		return loadout, BudgetSummary{}, false
 	}
 
-	budget := CheckLoadoutBudgetWithCatalyst(updated, mode, rules, char.Gold, char.Currencies, maxCharges)
+	budget := CheckLoadoutBudgetForChar(char, updated, mode, rules, ResolveSlotHighWater(char), maxCharges)
 	for i := range budget.CatalystSteps {
 		if appearanceInstIDs[budget.CatalystSteps[i].InstanceID] {
 			budget.CatalystSteps[i].ForAppearance = true
 		}
+	}
+	if len(bagCatalystSteps) > 0 {
+		budget.CatalystSteps = append(budget.CatalystSteps, bagCatalystSteps...)
+		budget.CatalystChargesSpent += len(bagCatalystSteps)
 	}
 	return updated, budget, true
 }

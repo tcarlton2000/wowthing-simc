@@ -251,6 +251,7 @@ func (s *Server) handleFetchUser(w http.ResponseWriter, r *http.Request) {
 	userResp.CompletedAchieves = accountAchieves
 	for i := range userResp.Characters {
 		userResp.Characters[i].CompletedAchieves = accountAchieves
+		upgrades.NormalizeCharacterItemLevels(&userResp.Characters[i], s.rules)
 	}
 
 	writeJSON(w, http.StatusOK, userResp)
@@ -302,6 +303,7 @@ func (s *Server) handlePrepareCharacter(w http.ResponseWriter, r *http.Request) 
 
 	char := req.Character
 	char.Warnings = nil
+	upgrades.NormalizeCharacterItemLevels(&char, s.rules)
 
 	// Populate AvailableSpecs from Blizzard WoW Armory if configured and not already loaded from battlenet.
 	hasArmorySpecs := false
@@ -391,6 +393,7 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 		Settings            simc.SimSettings               `json:"settings"`
 		Catalyst            upgrades.CatalystOptions       `json:"catalyst"`
 		TierAppearance      upgrades.TierAppearanceOptions `json:"tierAppearance"`
+		BagFodder           upgrades.BagFodderOptions      `json:"bagFodder"`
 		ExcludedInstanceIDs []string                       `json:"excludedInstanceIds"`
 		PinnedBySlot        map[int]string                 `json:"pinnedBySlot"`
 		MaxCombinations     int                            `json:"maxCombinations"`
@@ -406,6 +409,7 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "NO_EQUIPPED_GEAR", "character has no equipped items to simulate")
 		return
 	}
+	upgrades.NormalizeCharacterItemLevels(&req.Character, s.rules)
 
 	switch req.Mode {
 	case upgrades.ModeExisting, upgrades.ModeGoldOnly, upgrades.ModeAllCurrency:
@@ -470,6 +474,7 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 
 	catalystOpts := req.Catalyst.Sanitize()
 	tierAppOpts := req.TierAppearance.Sanitize()
+	bagFodderOpts := req.BagFodder.Sanitize()
 
 	s.wg.Add(1)
 	go s.executeSimJob(jobCtx, jobID, req.Character, settings, simc.OptimizeOptions{
@@ -479,6 +484,7 @@ func (s *Server) handleCreateSim(w http.ResponseWriter, r *http.Request) {
 		PinnedBySlot:        req.PinnedBySlot,
 		Catalyst:            catalystOpts,
 		TierAppearance:      tierAppOpts,
+		BagFodder:           bagFodderOpts,
 	})
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})

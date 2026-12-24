@@ -994,6 +994,38 @@ describe('Batch 3 UX & accessibility regressions', () => {
               crestCost: 0,
               goldCost: 40,
             },
+            {
+              instanceId: 'bag-hero-waist',
+              itemId: 272245,
+              itemName: "Miststalker's Cinch",
+              slotName: 'waist',
+              trackName: 'Hero',
+              fromRank: 1,
+              toRank: 6,
+              fromItemLevel: 305,
+              toItemLevel: 321,
+              crestCurrencyId: 3445,
+              crestName: 'Hero Mistcrest',
+              crestCost: 40,
+              goldCost: 200,
+              isBootstrap: true,
+              isAppearance: true,
+            },
+          ],
+          catalystChargesSpent: 1,
+          catalystSteps: [
+            {
+              instanceId: 'bag-hero-waist',
+              slotName: 'waist',
+              fromItemId: 272245,
+              fromItemName: "Miststalker's Cinch",
+              toItemId: 271525,
+              toItemName: "Enigmatic Dreamwatcher's Sigiled Cincture",
+              trackName: 'Hero',
+              itemLevel: 321,
+              forAppearance: true,
+              inBags: true,
+            },
           ],
         },
       },
@@ -1017,6 +1049,11 @@ describe('Batch 3 UX & accessibility regressions', () => {
     expect(screen.getByText('Fodder Champion Trinket')).toBeInTheDocument();
     expect(screen.getByText(/\(bag fodder\)/i)).toBeInTheDocument();
     expect(screen.getByText(/Upgrade first to unlock 308 slot discount \(not equipped\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/\(tier appearance\)/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Upgrade in bags for tier appearance & 321 slot discount \(not equipped\)/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Tier appearance in bags \(after 4-piece\)/i)).toBeInTheDocument();
     expect(screen.getByText('0 (Gold-only)')).toBeInTheDocument();
   });
 
@@ -1194,6 +1231,191 @@ describe('Batch 3 UX & accessibility regressions', () => {
     expect(onCatalystChange).toHaveBeenCalledWith(
       expect.objectContaining({ enabled: true, maxCharges: 3 })
     );
+  });
+
+  it('renders standalone Bag Fodder Crest Priority controls and proactive fodder shopping-list badges', () => {
+    const onTierAppearanceChange = vi.fn();
+    const onBagFodderChange = vi.fn();
+    const baseSettings = {
+      engine: 'simc' as const,
+      contentType: 'Raid' as const,
+      fightStyle: 'Patchwerk',
+      targets: 1,
+      durationSec: 300,
+      targetError: 0.2,
+      iterations: 0,
+      bloodlust: true,
+      arcaneIntellect: true,
+      battleShout: true,
+      fortitude: true,
+      markOfTheWild: true,
+      chaosBrand: true,
+      mysticTouch: true,
+      skyfury: true,
+      huntersMark: true,
+      bleeding: true,
+      flask: '',
+      food: '',
+      augmentRune: false,
+      potion: '',
+    };
+
+    // Hidden outside all-currency mode.
+    const { rerender } = render(
+      <SimConfigurator
+        characterRole="dps"
+        characterClassId={1}
+        mode="gold-only"
+        settings={baseSettings}
+        tierAppearance={{ enabled: false, tracks: ['Hero'] }}
+        bagFodder={{ mode: 'off', proactiveLeftovers: false }}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        onTierAppearanceChange={onTierAppearanceChange}
+        onBagFodderChange={onBagFodderChange}
+        onRunSim={vi.fn()}
+      />
+    );
+    expect(screen.queryByLabelText(/Long-Term Crest-Saving Strategy/i)).not.toBeInTheDocument();
+
+    // Shown in all-currency mode; selecting Strict keeps Tier Appearance Priority enabled (composable).
+    rerender(
+      <SimConfigurator
+        characterRole="dps"
+        characterClassId={1}
+        mode="all-currency"
+        settings={baseSettings}
+        tierAppearance={{ enabled: true, tracks: ['Hero'] }}
+        bagFodder={{ mode: 'off', proactiveLeftovers: false }}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        onTierAppearanceChange={onTierAppearanceChange}
+        onBagFodderChange={onBagFodderChange}
+        onRunSim={vi.fn()}
+      />
+    );
+    const select = screen.getByLabelText(/Long-Term Crest-Saving Strategy/i);
+    fireEvent.change(select, { target: { value: 'strict' } });
+    expect(onBagFodderChange).toHaveBeenCalledWith({
+      mode: 'strict',
+      proactiveLeftovers: false,
+      holdFullPriceUntilAll9: false,
+    });
+    expect(onTierAppearanceChange).not.toHaveBeenCalled();
+
+    // Strict mode + Tier Appearance Priority reveals both holdFullPriceUntilAll9 and proactiveLeftovers checkboxes.
+    rerender(
+      <SimConfigurator
+        characterRole="dps"
+        characterClassId={1}
+        mode="all-currency"
+        settings={baseSettings}
+        tierAppearance={{ enabled: true, tracks: ['Hero'] }}
+        bagFodder={{ mode: 'strict', proactiveLeftovers: false, holdFullPriceUntilAll9: false }}
+        simcAvailable={true}
+        running={false}
+        onModeChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        onTierAppearanceChange={onTierAppearanceChange}
+        onBagFodderChange={onBagFodderChange}
+        onRunSim={vi.fn()}
+      />
+    );
+    const holdAll9Cb = screen.getByLabelText(
+      /Only spend full-price crests \(without bag fodder\) if available crests can finish all 9\/9 appearance slots/i
+    );
+    fireEvent.click(holdAll9Cb);
+    expect(onBagFodderChange).toHaveBeenCalledWith({
+      mode: 'strict',
+      proactiveLeftovers: false,
+      holdFullPriceUntilAll9: true,
+    });
+
+    const proactiveCb = screen.getByLabelText(/Also spend leftover lower-tier crests proactively on bag fodder/i);
+    fireEvent.click(proactiveCb);
+    expect(onBagFodderChange).toHaveBeenCalledWith({
+      mode: 'strict',
+      proactiveLeftovers: true,
+      holdFullPriceUntilAll9: false,
+    });
+
+    // SimResults renders proactive fodder label and crest-savings note.
+    const job: SimJob = {
+      id: 'fodder-1',
+      characterName: 'Andazari',
+      realmSlug: 'illidan',
+      region: 'us',
+      specName: 'Unholy',
+      upgradeMode: 'all-currency',
+      status: 'completed',
+      stage: 'done',
+      progressPct: 100,
+      totalCombinations: 5,
+      settingsJson: '{}',
+      createdAt: 1700000000,
+      updatedAt: 1700000005,
+    };
+    const result: OptimizationResult = {
+      baselineDps: 150000,
+      winning: {
+        candidateId: 'c_1',
+        meanDps: 152500,
+        dpsDelta: 2500,
+        dpsDeltaPct: 1.67,
+        swaps: [],
+        budget: {
+          affordable: true,
+          totalGoldCost: 100,
+          crestsSpent: { '3444': 10 },
+          fodderCrestsSaved: 10,
+          steps: [
+            {
+              instanceId: 'bag-waist-5',
+              itemId: 279006,
+              itemName: 'Champion Fodder Belt',
+              slotName: 'waist',
+              trackName: 'Champion',
+              fromRank: 5,
+              toRank: 6,
+              fromItemLevel: 305,
+              toItemLevel: 308,
+              crestCurrencyId: 3444,
+              crestName: 'Champion Mistcrest',
+              crestCost: 10,
+              goldCost: 50,
+              isBootstrap: true,
+              isProactiveFodder: true,
+            },
+          ],
+        },
+      },
+      topCandidates: [],
+      totalCombinations: 5,
+      rawSearchSpace: 5,
+      pruned: false,
+      durationMs: 1200,
+    };
+
+    render(
+      <SimResults
+        job={job}
+        result={result}
+        history={[job]}
+        onCancel={vi.fn()}
+        onSelectHistory={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/higher-tier crests via bag\/2H fodder/i)).toHaveTextContent(
+      'Saved 10 higher-tier crests via bag/2H fodder.'
+    );
+    expect(screen.getByText('(proactive fodder)')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Upgrade in bags to raise slot discount to 308 for future drops \(not equipped\)/i)
+    ).toBeInTheDocument();
   });
 });
 
