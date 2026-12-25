@@ -1435,6 +1435,18 @@ describe('Batch 3 UX & accessibility regressions', () => {
         },
       },
       topCandidates: [],
+      bagCleanup: [
+        {
+          instanceId: 'bag-dup-1',
+          itemId: 251785,
+          itemName: "Void-Reaper's Libram",
+          slotName: 'trinket',
+          itemLevel: 295,
+          trackName: 'Champion',
+          category: 'duplicate',
+          reason: "Duplicate of Void-Reaper's Libram (you already have a 321 ilvl copy).",
+        },
+      ],
       totalCombinations: 5,
       rawSearchSpace: 5,
       pruned: false,
@@ -1456,6 +1468,11 @@ describe('Batch 3 UX & accessibility regressions', () => {
     expect(screen.getByText('(proactive fodder)')).toBeInTheDocument();
     expect(
       screen.getByText(/Upgrade in bags to raise slot discount to 308 for future drops \(not equipped\)/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Bag Cleanup — Safe to Vendor \/ Disenchant \(1 item\)/i)).toBeInTheDocument();
+    expect(screen.getByText('Lower Duplicate')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Duplicate of Void-Reaper's Libram \(you already have a 321 ilvl copy\)/i)
     ).toBeInTheDocument();
   });
 });

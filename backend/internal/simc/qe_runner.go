@@ -323,6 +323,7 @@ func (r *Runner) runQEOptimization(
 	}
 	topN[0].WinningSimc = GenerateWinningSimcWithTopAlternatives(char, winnerSlots, altLoadouts)
 	ranked[0].WinningSimc = topN[0].WinningSimc
+	bagCleanup := EvaluateBagCleanup(char, winnerSlots, altLoadouts, topN[0].Budget, rules, opts.ExcludedInstanceIDs)
 
 	return &OptimizationResult{
 		Engine:            "qe-live",
@@ -337,6 +338,7 @@ func (r *Runner) runQEOptimization(
 		Pruned:            gen.Pruned,
 		PruneExplanation:  gen.PruneExplanation,
 		Warnings:          qeResp.Warnings,
+		BagCleanup:        bagCleanup,
 		DurationMs:        time.Since(start).Milliseconds(),
 	}, nil
 }

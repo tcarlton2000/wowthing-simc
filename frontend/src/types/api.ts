@@ -304,6 +304,17 @@ export interface RankedLoadout {
   winningSimc?: string;
 }
 
+export interface BagCleanupItem {
+  instanceId: string;
+  itemId: number;
+  itemName: string;
+  slotName: string;
+  itemLevel: number;
+  trackName?: string;
+  category: 'not-equippable' | 'duplicate' | 'obsolete' | 'outscaled' | string;
+  reason: string;
+}
+
 export interface OptimizationResult {
   engine?: 'simc' | 'qe-live';
   metric?: 'dps' | 'hps';
@@ -317,6 +328,7 @@ export interface OptimizationResult {
   pruned: boolean;
   pruneExplanation?: string;
   warnings?: string[];
+  bagCleanup?: BagCleanupItem[];
   durationMs: number;
 }
 

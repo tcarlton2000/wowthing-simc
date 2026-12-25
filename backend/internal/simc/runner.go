@@ -70,9 +70,10 @@ type OptimizationResult struct {
 	TotalCombinations int             `json:"totalCombinations"`
 	RawSearchSpace    int             `json:"rawSearchSpace"`
 	Pruned            bool            `json:"pruned"`
-	PruneExplanation  string          `json:"pruneExplanation,omitempty"`
-	Warnings          []string        `json:"warnings,omitempty"`
-	DurationMs        int64           `json:"durationMs"`
+	PruneExplanation  string           `json:"pruneExplanation,omitempty"`
+	Warnings          []string         `json:"warnings,omitempty"`
+	BagCleanup        []BagCleanupItem `json:"bagCleanup,omitempty"`
+	DurationMs        int64            `json:"durationMs"`
 }
 
 // CheckVersion verifies that the simc binary is executable and returns its version string.
@@ -383,6 +384,7 @@ func (r *Runner) RunOptimization(
 	}
 	topN[0].WinningSimc = GenerateWinningSimcWithTopAlternatives(char, winnerSlots, altLoadouts)
 	ranked[0].WinningSimc = topN[0].WinningSimc
+	bagCleanup := EvaluateBagCleanup(char, winnerSlots, altLoadouts, topN[0].Budget, rules, opts.ExcludedInstanceIDs)
 
 	return &OptimizationResult{
 		Engine:            "simc",
@@ -395,6 +397,7 @@ func (r *Runner) RunOptimization(
 		Pruned:            gen.Pruned,
 		PruneExplanation:  gen.PruneExplanation,
 		Warnings:          warnings,
+		BagCleanup:        bagCleanup,
 		DurationMs:        time.Since(start).Milliseconds(),
 	}, nil
 }

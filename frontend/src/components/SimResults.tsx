@@ -196,6 +196,21 @@ export function SimResults({
   const swaps = result?.winning?.swaps ?? [];
   const budgetSteps = result?.winning?.budget?.steps ?? [];
   const budgetConversions = result?.winning?.budget?.conversions ?? [];
+  const bagCleanup = result?.bagCleanup ?? [];
+  const formatCleanupCategory = (cat: string): string => {
+    switch (cat) {
+      case 'not-equippable':
+        return 'Not Equippable';
+      case 'duplicate':
+        return 'Lower Duplicate';
+      case 'obsolete':
+        return 'Prior-Season / Low ilvl';
+      case 'outscaled':
+        return 'Outscaled Track';
+      default:
+        return cat;
+    }
+  };
   const catalystSteps = result?.winning?.budget?.catalystSteps ?? [];
   const catalystChargesSpent = result?.winning?.budget?.catalystChargesSpent ?? 0;
   const topCandidates = result?.topCandidates ?? [];
@@ -624,6 +639,54 @@ export function SimResults({
                 </table>
               </div>
             </div>
+          )}
+
+          {bagCleanup.length > 0 && (
+            <details className="disclosure" style={{ marginTop: 14 }}>
+              <summary>
+                Bag Cleanup — Safe to Vendor / Disenchant ({bagCleanup.length} item
+                {bagCleanup.length === 1 ? '' : 's'})
+              </summary>
+              <div className="disclosure-body">
+                <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
+                  Complete the Upgrade Shopping List &amp; Catalyst steps above first. Automatically
+                  excludes all top-10 loadouts, needed bag/2H fodder, missing Hero/Mythic tier
+                  appearances, 4-piece pivot pieces, stat-flex jewelry/armor, and off-spec gear.
+                </p>
+                <div className="table-wrap" tabIndex={0} role="region" aria-label="Bag cleanup recommendations">
+                  <table>
+                    <caption className="sr-only">Bag items safe to clear</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Slot</th>
+                        <th scope="col">Item</th>
+                        <th scope="col">ilvl / Track</th>
+                        <th scope="col">Category</th>
+                        <th scope="col">Why Safe to Clear</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bagCleanup.map((item, idx) => (
+                        <tr key={`${item.instanceId}-${idx}`}>
+                          <th scope="row" style={{ fontWeight: 600, color: 'var(--text)', textTransform: 'none', fontSize: '0.86rem' }}>
+                            {item.slotName}
+                          </th>
+                          <td>{item.itemName}</td>
+                          <td>
+                            {item.itemLevel}
+                            {item.trackName ? ` (${item.trackName})` : ''}
+                          </td>
+                          <td>
+                            <span className="pill warn">{formatCleanupCategory(item.category)}</span>
+                          </td>
+                          <td className="small-muted">{item.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </details>
           )}
 
           {result.winning.winningSimc && (
