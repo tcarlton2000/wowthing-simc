@@ -189,8 +189,8 @@ describe('<App /> end-to-end state machine', () => {
           displayName: 'Midnight S2',
           catalystCurrencyId: 3465,
           catalystCurrencyName: 'Venomblight Manaflux',
-          upConversionCost: 45,
-          upConversionYield: 15,
+          upConversionCost: 30,
+          upConversionYield: 10,
           warbandDiscountPct: 50,
           tracks: [],
         });
@@ -336,8 +336,8 @@ describe('<App /> end-to-end state machine', () => {
           displayName: 'Midnight S2',
           catalystCurrencyId: 3465,
           catalystCurrencyName: 'Venomblight Manaflux',
-          upConversionCost: 45,
-          upConversionYield: 15,
+          upConversionCost: 30,
+          upConversionYield: 10,
           warbandDiscountPct: 50,
           tracks: [],
         });

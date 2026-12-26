@@ -26,6 +26,7 @@ type OptimizeOptions struct {
 	Catalyst            upgrades.CatalystOptions       `json:"catalyst,omitempty"`
 	TierAppearance      upgrades.TierAppearanceOptions `json:"tierAppearance,omitempty"`
 	BagFodder           upgrades.BagFodderOptions      `json:"bagFodder,omitempty"`
+	CrossSpec           CrossSpecProtection            `json:"-"`
 }
 
 func buildTierAppearancePlanForChar(

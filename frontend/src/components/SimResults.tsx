@@ -197,6 +197,7 @@ export function SimResults({
   const budgetSteps = result?.winning?.budget?.steps ?? [];
   const budgetConversions = result?.winning?.budget?.conversions ?? [];
   const bagCleanup = result?.bagCleanup ?? [];
+  const bagCleanupCrossCheckedSpecs = result?.bagCleanupCrossCheckedSpecs ?? [];
   const formatCleanupCategory = (cat: string): string => {
     switch (cat) {
       case 'not-equippable':
@@ -650,8 +651,16 @@ export function SimResults({
               <div className="disclosure-body">
                 <p className="small-muted" style={{ marginTop: 0, marginBottom: 8 }}>
                   Complete the Upgrade Shopping List &amp; Catalyst steps above first. Automatically
-                  excludes all top-10 loadouts, needed bag/2H fodder, missing Hero/Mythic tier
-                  appearances, 4-piece pivot pieces, stat-flex jewelry/armor, and off-spec gear.
+                  protects all top-10 loadouts, needed bag/2H fodder, missing Hero/Mythic tier
+                  appearances, 4-piece pivot pieces, and weapons, trinkets &amp; stat-flex jewelry for{' '}
+                  <strong>all specs of your class</strong>.
+                  {bagCleanupCrossCheckedSpecs.length > 0 && (
+                    <>
+                      {' '}
+                      Also cross-checked against recent sims:{' '}
+                      <strong>{bagCleanupCrossCheckedSpecs.join(', ')}</strong>.
+                    </>
+                  )}
                 </p>
                 <div className="table-wrap" tabIndex={0} role="region" aria-label="Bag cleanup recommendations">
                   <table>

@@ -1,9 +1,13 @@
 package upgrades
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"testing"
 
+	"github.com/tcarlton2000/wowthing-simc/backend/internal/db"
 	"github.com/tcarlton2000/wowthing-simc/backend/internal/wowthing"
 )
 
@@ -136,8 +140,8 @@ func TestAllCurrencyMode_SharedBudgetAndUpConversionAndWarbandDiscount(t *testin
 	char := wowthing.CharacterProfile{
 		Gold: 5000,
 		Currencies: map[int]wowthing.CurrencyBalance{
-			3442: {CurrencyID: 3442, Quantity: 135}, // Adventurer Mistcrest -> 3 trades = 45 Veteran
-			3443: {CurrencyID: 3443, Quantity: 45},  // Veteran Mistcrest (+45 from Adv = 90 -> 2 trades = 30 Champion)
+			3442: {CurrencyID: 3442, Quantity: 150}, // Adventurer Mistcrest -> 5 trades (30->10) = 50 Veteran
+			3443: {CurrencyID: 3443, Quantity: 40},  // Veteran Mistcrest (+50 from Adv = 90 -> 3 trades = 30 Champion)
 			3444: {CurrencyID: 3444, Quantity: 50},  // Champion Mistcrest (+30 converted = 80 Champion!)
 		},
 		HighestItemLevel: map[int]int{
@@ -162,9 +166,9 @@ func TestAllCurrencyMode_SharedBudgetAndUpConversionAndWarbandDiscount(t *testin
 	chestCands := CandidateUpgrades(chest, ModeAllCurrency, rules, hw, char)
 
 	// Pick rank 4 (40 crests each -> 80 total Champion crests needed).
-	// Direct Champion=50, deficit=30 -> needs 2 trades (90 Veteran).
-	// Direct Veteran=45, deficit=45 -> needs 3 trades (135 Adventurer).
-	// Direct Adventurer=135 -> exact fit!
+	// Direct Champion=50, deficit=30 -> needs 3 trades (90 Veteran).
+	// Direct Veteran=40, deficit=50 -> needs 5 trades (150 Adventurer).
+	// Direct Adventurer=150 -> exact fit!
 	loadout := map[int]UpgradedItem{
 		wowthing.SlotHead:  helmCands[2],  // rank 4, 40 crests
 		wowthing.SlotChest: chestCands[2], // rank 4, 40 crests
@@ -176,7 +180,7 @@ func TestAllCurrencyMode_SharedBudgetAndUpConversionAndWarbandDiscount(t *testin
 	if len(summary.Conversions) != 2 {
 		t.Fatalf("expected 2 chained conversions (Adv->Vet, Vet->Champ), got %+v", summary.Conversions)
 	}
-	if summary.Conversions[0].FromCurrencyID != 3442 || summary.Conversions[0].FromSpent != 135 ||
+	if summary.Conversions[0].FromCurrencyID != 3442 || summary.Conversions[0].FromSpent != 150 ||
 		summary.Conversions[1].FromCurrencyID != 3443 || summary.Conversions[1].FromSpent != 90 {
 		t.Fatalf("unexpected conversion math: %+v", summary.Conversions)
 	}
@@ -521,12 +525,12 @@ func TestCandidateUpgrades_AllCurrencyPrunesIndividuallyUnaffordableCrestRanks(t
 	rules := DefaultMidnightSeason2Rules()
 	heroHelm := makeHeroItem("eq-1", wowthing.SlotHead, wowthing.InvHead, 1, 305)
 
-	// 45 Champion crests -> converts to 15 Hero crests; + 25 direct Hero = 40 max Hero crests (2 ranks).
+	// 30 Champion crests -> converts to 10 Hero crests (30->10); + 30 direct Hero = 40 max Hero crests (2 ranks).
 	char := wowthing.CharacterProfile{
 		Gold: 10000,
 		Currencies: map[int]wowthing.CurrencyBalance{
-			3444: {CurrencyID: 3444, Quantity: 45}, // Champion -> +15 Hero
-			3445: {CurrencyID: 3445, Quantity: 25}, // Hero -> 40 total
+			3444: {CurrencyID: 3444, Quantity: 30}, // Champion -> +10 Hero
+			3445: {CurrencyID: 3445, Quantity: 30}, // Hero -> 40 total
 		},
 	}
 	if got := MaxAffordableCrestsForTrack(974, rules, char.Currencies); got != 40 {
@@ -534,14 +538,14 @@ func TestCandidateUpgrades_AllCurrencyPrunesIndividuallyUnaffordableCrestRanks(t
 	}
 
 	// Without all slots >= 308 (character has NOT outgrown Champion), Champion -> Hero up-conversion
-	// is locked at Vaskarn, so only direct 25 Hero crests (1 rank, 20 crests) are available.
+	// is locked at Vaskarn, so only direct 30 Hero crests (1 rank, 20 crests) are available.
 	candsLocked := CandidateUpgrades(heroHelm, ModeAllCurrency, rules, map[int]int{}, char)
 	if len(candsLocked) != 2 || candsLocked[1].TargetRank != 2 || candsLocked[1].CrestCost != 20 {
 		t.Fatalf("expected locked Champion->Hero up-conversion to emit only ranks 1..2 (20 direct Hero crests), got %+v", candsLocked)
 	}
 
-	// Once all equippable gear slots on this character are >= 308 (Champion cap), 45 Champion -> 15 Hero
-	// unlocks (+ 25 direct Hero = 40 Hero crests -> 2 ranks, 40 crests; ranks 4..6 pruned).
+	// Once all equippable gear slots on this character are >= 308 (Champion cap), 30 Champion -> 10 Hero
+	// unlocks (+ 30 direct Hero = 40 Hero crests -> 2 paid ranks, 40 crests; ranks 5..6 pruned).
 	hwOutgrewChamp := map[int]int{
 		wowthing.RedundancyHead:     308,
 		wowthing.RedundancyNeck:     308,
@@ -1388,13 +1392,15 @@ func TestCanUpConvertTrack_CharacterSpecificGatingVsAccountWarbandDiscount(t *te
 	maxedChampHW := makeFullHW(308)
 	maxedChampChar := andazari
 	maxedChampChar.Currencies = map[int]wowthing.CurrencyBalance{
-		3443: {CurrencyID: 3443, Quantity: 135}, // 135 Veteran -> 45 Champion -> 15 Hero
+		3443: {CurrencyID: 3443, Quantity: 90}, // 90 Veteran -> 30 Champion -> 10 Hero (30->10)
 		3444: {CurrencyID: 3444, Quantity: 0},
 		3445: {CurrencyID: 3445, Quantity: 0},
 	}
 	allowedHero := CheckLoadoutBudgetForChar(maxedChampChar, map[int]UpgradedItem{wowthing.SlotLegs: heroLegsUp}, ModeAllCurrency, rules, maxedChampHW, 0)
-	if !allowedHero.Affordable || len(allowedHero.Conversions) != 2 {
-		t.Fatalf("expected cascading Vet->Champ->Hero conversion to succeed when all slots >= 308, got %+v", allowedHero)
+	if !allowedHero.Affordable || len(allowedHero.Conversions) != 2 ||
+		allowedHero.Conversions[0].FromSpent != 90 || allowedHero.Conversions[0].ToReceived != 30 ||
+		allowedHero.Conversions[1].FromSpent != 30 || allowedHero.Conversions[1].ToReceived != 10 {
+		t.Fatalf("expected cascading 30->10 Vet->Champ->Hero conversion (90->30->10) when all slots >= 308, got %+v", allowedHero)
 	}
 
 	// 3. Weapon-slot precision checks for CanUpConvertTrack:
@@ -1568,6 +1574,30 @@ func TestApplyAppearanceCatalyst_SkipsSlotWhenCharacterAlreadyOwnsCatalyzedAppea
 	)
 	if !changed2 || budget2.CatalystChargesSpent != 2 || !updated2[wowthing.SlotBack].Catalyzed {
 		t.Fatalf("expected 321 Back (Mythic appearance) to still catalyze when only a 308 (Heroic) Ritual Drape is owned, got %+v", budget2.CatalystSteps)
+	}
+}
+
+func TestLoadOrSeedRules_MigratesUpConversion45_15To30_10(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "rules.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	legacy := DefaultMidnightSeason2Rules()
+	legacy.UpConversionCost = 45
+	legacy.UpConversionYield = 15
+	raw, _ := json.Marshal(legacy)
+	if err := store.PutUpgradeRulesJSON(context.Background(), DefaultSeasonKey, string(raw)); err != nil {
+		t.Fatalf("PutUpgradeRulesJSON: %v", err)
+	}
+
+	loaded, err := LoadOrSeedRules(context.Background(), store)
+	if err != nil {
+		t.Fatalf("LoadOrSeedRules: %v", err)
+	}
+	if loaded.UpConversionCost != 30 || loaded.UpConversionYield != 10 {
+		t.Fatalf("expected legacy 45->15 rule migrated to 30->10, got %d->%d", loaded.UpConversionCost, loaded.UpConversionYield)
 	}
 }
 

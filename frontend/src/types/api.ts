@@ -329,6 +329,7 @@ export interface OptimizationResult {
   pruneExplanation?: string;
   warnings?: string[];
   bagCleanup?: BagCleanupItem[];
+  bagCleanupCrossCheckedSpecs?: string[];
   durationMs: number;
 }
 

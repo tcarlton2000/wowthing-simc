@@ -139,3 +139,44 @@ func TestStore_MetadataUpgradeRulesAndJobLifecycle(t *testing.T) {
 	}
 }
 
+func TestLatestCompletedJobsByOtherSpecs(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "cross_spec.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	seed := []SimJob{
+		{ID: "mw-old", CharacterName: "Ninjanda", RealmSlug: "thunderhorn", Region: "us", SpecName: "Mistweaver", UpgradeMode: "all-currency", Status: JobStatusCompleted, SettingsJSON: "{}", ResultJSON: `{"baselineDps":4000}`, CreatedAt: 100},
+		{ID: "mw-new", CharacterName: "Ninjanda", RealmSlug: "thunderhorn", Region: "us", SpecName: "Mistweaver", UpgradeMode: "all-currency", Status: JobStatusCompleted, SettingsJSON: "{}", ResultJSON: `{"baselineDps":5200}`, CreatedAt: 200},
+		{ID: "ww-fail", CharacterName: "Ninjanda", RealmSlug: "thunderhorn", Region: "us", SpecName: "Windwalker", UpgradeMode: "all-currency", Status: JobStatusFailed, SettingsJSON: "{}", ResultJSON: "", CreatedAt: 250},
+		{ID: "ww-ok", CharacterName: "Ninjanda", RealmSlug: "thunderhorn", Region: "us", SpecName: "Windwalker", UpgradeMode: "all-currency", Status: JobStatusCompleted, SettingsJSON: "{}", ResultJSON: `{"baselineDps":180000}`, CreatedAt: 220},
+		{ID: "bm-cur", CharacterName: "Ninjanda", RealmSlug: "thunderhorn", Region: "us", SpecName: "Brewmaster", UpgradeMode: "all-currency", Status: JobStatusCompleted, SettingsJSON: "{}", ResultJSON: `{"baselineDps":110000}`, CreatedAt: 300},
+		{ID: "other-char", CharacterName: "Zorajini", RealmSlug: "bloodhoof", Region: "us", SpecName: "Restoration", UpgradeMode: "all-currency", Status: JobStatusCompleted, SettingsJSON: "{}", ResultJSON: `{"baselineDps":5500}`, CreatedAt: 310},
+	}
+	for _, j := range seed {
+		if err := store.CreateJob(ctx, j); err != nil {
+			t.Fatalf("CreateJob %s: %v", j.ID, err)
+		}
+	}
+
+	got, err := store.LatestCompletedJobsByOtherSpecs(ctx, "Ninjanda", "thunderhorn", "us", "Brewmaster")
+	if err != nil {
+		t.Fatalf("LatestCompletedJobsByOtherSpecs: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 other-spec completed jobs (Windwalker + newest Mistweaver), got %+v", got)
+	}
+	bySpec := make(map[string]SimJob, len(got))
+	for _, j := range got {
+		bySpec[j.SpecName] = j
+	}
+	if bySpec["Mistweaver"].ID != "mw-new" || bySpec["Mistweaver"].ResultJSON != `{"baselineDps":5200}` {
+		t.Fatalf("expected newest Mistweaver job mw-new with ResultJSON, got %+v", bySpec["Mistweaver"])
+	}
+	if bySpec["Windwalker"].ID != "ww-ok" {
+		t.Fatalf("expected completed Windwalker job ww-ok, got %+v", bySpec["Windwalker"])
+	}
+}
+

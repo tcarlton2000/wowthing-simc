@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -178,6 +179,51 @@ func (s *Store) ListJobsPage(ctx context.Context, limit, offset int) ([]SimJob, 
 		return nil, 0, fmt.Errorf("iterate jobs: %w", err)
 	}
 	return jobs, total, nil
+}
+
+// LatestCompletedJobsByOtherSpecs returns the most recent completed simulation job (including result_json)
+// for every other specialization of the same character (case-insensitive character/realm/region match).
+func (s *Store) LatestCompletedJobsByOtherSpecs(
+	ctx context.Context,
+	characterName, realmSlug, region, excludeSpecName string,
+) ([]SimJob, error) {
+	rows, err := s.sqlDB.QueryContext(ctx, `
+		SELECT id, character_name, realm_slug, region, spec_name, upgrade_mode,
+		       status, stage, progress_pct, total_combinations, settings_json,
+		       result_json, error_message, created_at, updated_at, completed_at
+		FROM sim_jobs
+		WHERE LOWER(character_name) = LOWER(?)
+		  AND LOWER(realm_slug) = LOWER(?)
+		  AND LOWER(region) = LOWER(?)
+		  AND LOWER(spec_name) != LOWER(?)
+		  AND status = ?
+		  AND result_json IS NOT NULL
+		  AND result_json != ''
+		ORDER BY created_at DESC, rowid DESC
+	`, characterName, realmSlug, region, excludeSpecName, string(JobStatusCompleted))
+	if err != nil {
+		return nil, fmt.Errorf("query latest completed jobs by other specs: %w", err)
+	}
+	defer rows.Close()
+
+	seenSpec := make(map[string]bool)
+	var out []SimJob
+	for rows.Next() {
+		job, err := scanJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan cross-spec job: %w", err)
+		}
+		key := strings.ToLower(strings.TrimSpace(job.SpecName))
+		if seenSpec[key] {
+			continue
+		}
+		seenSpec[key] = true
+		out = append(out, *job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate cross-spec jobs: %w", err)
+	}
+	return out, nil
 }
 
 // MarkInterruptedJobsFailed marks any leftover running/queued jobs as failed on startup.

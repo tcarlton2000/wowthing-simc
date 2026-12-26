@@ -1447,6 +1447,7 @@ describe('Batch 3 UX & accessibility regressions', () => {
           reason: "Duplicate of Void-Reaper's Libram (you already have a 321 ilvl copy).",
         },
       ],
+      bagCleanupCrossCheckedSpecs: ['Mistweaver', 'Windwalker'],
       totalCombinations: 5,
       rawSearchSpace: 5,
       pruned: false,
@@ -1470,6 +1471,7 @@ describe('Batch 3 UX & accessibility regressions', () => {
       screen.getByText(/Upgrade in bags to raise slot discount to 308 for future drops \(not equipped\)/i)
     ).toBeInTheDocument();
     expect(screen.getByText(/Bag Cleanup — Safe to Vendor \/ Disenchant \(1 item\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Mistweaver, Windwalker/i)).toBeInTheDocument();
     expect(screen.getByText('Lower Duplicate')).toBeInTheDocument();
     expect(
       screen.getByText(/Duplicate of Void-Reaper's Libram \(you already have a 321 ilvl copy\)/i)

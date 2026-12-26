@@ -530,6 +530,19 @@ func (s *Server) executeSimJob(
 		return
 	}
 
+	// Cross-check the latest completed simulation for every other spec of this character so Bag Cleanup
+	// never flags items used by another spec's winning or top-10 loadouts.
+	if otherJobs, err := s.store.LatestCompletedJobsByOtherSpecs(ctx, char.Name, char.RealmSlug, char.Region, char.SpecName); err == nil && len(otherJobs) > 0 {
+		otherResults := make(map[string]simc.OptimizationResult, len(otherJobs))
+		for _, oj := range otherJobs {
+			var parsed simc.OptimizationResult
+			if err := json.Unmarshal([]byte(oj.ResultJSON), &parsed); err == nil {
+				otherResults[oj.SpecName] = parsed
+			}
+		}
+		opts.CrossSpec = simc.ExtractCrossSpecProtection(otherResults)
+	}
+
 	res, err := s.runner.RunOptimization(ctx, char, s.rules, settings, opts, func(stage string, pct, totalCombos int) {
 		if ctx.Err() != nil {
 			return

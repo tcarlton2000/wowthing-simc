@@ -323,23 +323,24 @@ func (r *Runner) runQEOptimization(
 	}
 	topN[0].WinningSimc = GenerateWinningSimcWithTopAlternatives(char, winnerSlots, altLoadouts)
 	ranked[0].WinningSimc = topN[0].WinningSimc
-	bagCleanup := EvaluateBagCleanup(char, winnerSlots, altLoadouts, topN[0].Budget, rules, opts.ExcludedInstanceIDs)
+	bagCleanup := EvaluateBagCleanup(char, winnerSlots, altLoadouts, topN[0].Budget, rules, opts.ExcludedInstanceIDs, opts.CrossSpec)
 
 	return &OptimizationResult{
-		Engine:            "qe-live",
-		Metric:            "hps",
-		ModelName:         qeResp.ModelName,
-		ContentType:       qeResp.ContentType,
-		BaselineDPS:       qeResp.BaselineScore,
-		Winning:           ranked[0],
-		TopCandidates:     topN,
-		TotalCombinations: totalCombos,
-		RawSearchSpace:    gen.RawSearchSpace,
-		Pruned:            gen.Pruned,
-		PruneExplanation:  gen.PruneExplanation,
-		Warnings:          qeResp.Warnings,
-		BagCleanup:        bagCleanup,
-		DurationMs:        time.Since(start).Milliseconds(),
+		Engine:                      "qe-live",
+		Metric:                      "hps",
+		ModelName:                   qeResp.ModelName,
+		ContentType:                 qeResp.ContentType,
+		BaselineDPS:                 qeResp.BaselineScore,
+		Winning:                     ranked[0],
+		TopCandidates:               topN,
+		TotalCombinations:           totalCombos,
+		RawSearchSpace:              gen.RawSearchSpace,
+		Pruned:                      gen.Pruned,
+		PruneExplanation:            gen.PruneExplanation,
+		Warnings:                    qeResp.Warnings,
+		BagCleanup:                  bagCleanup,
+		BagCleanupCrossCheckedSpecs: opts.CrossSpec.SpecNames,
+		DurationMs:                  time.Since(start).Milliseconds(),
 	}, nil
 }
 

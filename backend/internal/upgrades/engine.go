@@ -343,7 +343,7 @@ func HasCharacterOutgrownTrack(char wowthing.CharacterProfile, track TrackRule, 
 	return false
 }
 
-// CanUpConvertTrack reports whether this specific character has unlocked Vaskarn's 45->15 crest
+// CanUpConvertTrack reports whether this specific character has unlocked Vaskarn's 30->10 crest
 // trade-up out of track into the next higher track. In retail WoW, crest up-conversion is
 // character-specific (requiring every gear slot on this character to be >= track.WarbandDiscountIlvl),
 // NOT account-wide like the 50% Warband crest discount.
@@ -481,7 +481,7 @@ func CandidateUpgradesWithCatalyst(
 				// In ModeAllCurrency, also check whether upgrading lower-track fodder item(s) in the
 				// same redundancy slot can raise the slot's high-water mark to an overlapping item level
 				// (e.g. Champion 6/6 -> 308 unlocking Hero 1/6 -> 2/6 for 0 Hero crests), when cheaper
-				// than vendor 45->15 crest up-conversion.
+				// than vendor 30->10 crest up-conversion.
 				if mode == ModeAllCurrency && hasSlot {
 					if bootIlvl, bootSteps := findSlotBootstrapPlan(char, item, rSlot, track, rules, slotHighWater, warbandDisc); bootIlvl > slotHW && len(bootSteps) > 0 {
 						var bootGold int64
@@ -630,7 +630,7 @@ func bootstrapSlotLabel(rSlot int) string {
 
 // findSlotBootstrapPlan checks whether upgrading 1 (single-slot) or 1-2 (dual-slot) lower-track
 // fodder items in the same redundancy slot can raise the slot's high-water mark into the overlapping
-// item-level range of targetTrack using strictly fewer lower-tier crests than 45->15 vendor up-conversion.
+// item-level range of targetTrack using strictly fewer lower-tier crests than 30->10 vendor up-conversion.
 func findSlotBootstrapPlan(
 	char wowthing.CharacterProfile,
 	item wowthing.GearItem,
@@ -868,7 +868,7 @@ func findSlotBootstrapPlan(
 	if totalCrests > maxLowerCrests || totalGold > char.Gold {
 		return 0, nil
 	}
-	// Only bootstrap if strictly cheaper in lower-tier crests than 45->15 vendor up-conversion.
+	// Only bootstrap if strictly cheaper in lower-tier crests than 30->10 vendor up-conversion.
 	if vendorLowerCost > 0 && totalCrests >= vendorLowerCost {
 		return 0, nil
 	}
@@ -1083,7 +1083,7 @@ func TryTwoHandBootstrapPair(
 
 			// Verify genuine crest savings:
 			// - Same tier: strictly fewer total crests (e.g. 100 Hero instead of 200 Hero).
-			// - Lower tier: strictly fewer lower-tier crests than vendor 45->15 conversion for savedHigher.
+			// - Lower tier: strictly fewer lower-tier crests than vendor 30->10 conversion for savedHigher.
 			isBetter := false
 			if w2hTrack.TierOrder == maxWeaponTierOrder {
 				isBetter = w2hCumCrests < savedHigher

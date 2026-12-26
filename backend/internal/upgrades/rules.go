@@ -31,7 +31,7 @@ type SeasonRules struct {
 	DisplayName          string      `json:"displayName"`
 	CatalystCurrencyID   int         `json:"catalystCurrencyId"`
 	CatalystCurrencyName string      `json:"catalystCurrencyName"`
-	UpConversionCost     int         `json:"upConversionCost"`   // Lower-tier crests spent to mint UpConversionYield higher-tier crests (e.g. 45 -> 15 or 30 -> 10)
+	UpConversionCost     int         `json:"upConversionCost"`   // Lower-tier crests spent to mint UpConversionYield higher-tier crests (30 -> 10 in Midnight S2)
 	UpConversionYield    int         `json:"upConversionYield"`  // Higher-tier crests received per trade
 	WarbandDiscountPct   int         `json:"warbandDiscountPct"` // 50 (%)
 	Tracks               []TrackRule `json:"tracks"`
@@ -44,8 +44,8 @@ func DefaultMidnightSeason2Rules() SeasonRules {
 		DisplayName:          "Midnight Season 2 (Mistcrests)",
 		CatalystCurrencyID:   CatalystCurrencyID,
 		CatalystCurrencyName: CatalystCurrencyName,
-		UpConversionCost:     45,
-		UpConversionYield:    15,
+		UpConversionCost:     30,
+		UpConversionYield:    10,
 		WarbandDiscountPct:   50,
 		Tracks: []TrackRule{
 			{
@@ -192,6 +192,11 @@ func LoadOrSeedRules(ctx context.Context, store *db.Store) (SeasonRules, error) 
 	if loaded.CatalystCurrencyID == 0 {
 		loaded.CatalystCurrencyID = defaults.CatalystCurrencyID
 		loaded.CatalystCurrencyName = defaults.CatalystCurrencyName
+		migrated = true
+	}
+	if loaded.UpConversionCost == 45 && loaded.UpConversionYield == 15 {
+		loaded.UpConversionCost = defaults.UpConversionCost
+		loaded.UpConversionYield = defaults.UpConversionYield
 		migrated = true
 	}
 	for i := range loaded.Tracks {
