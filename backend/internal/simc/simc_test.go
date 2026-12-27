@@ -2901,6 +2901,411 @@ func TestBagFodderPriority_StrictAndPreferSavingsAndStandalone(t *testing.T) {
 	}
 }
 
+func TestGenerateLegalLoadouts_PrunesStrictlyRankDominatedDuplicates(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	mythBonuses := []int{12841, 12842, 12843, 12844, 12845, 12846}
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+
+	makeMyth := func(inst string, slot, inv, itemID int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        "equipped",
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          inst,
+			ItemLevel:     321,
+			Quality:       4,
+			InventoryType: inv,
+			ClassID:       4,
+			SubclassID:    4, // Plate
+			PrimaryStat:   PrimaryStatStrength,
+			BonusIDs:      []int{mythBonuses[1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       978,
+				TrackName:     "Myth",
+				CurrentRank:   2,
+				MaxRank:       6,
+				CurrentSeason: true,
+				TrackBonusIDs: mythBonuses,
+			},
+		}
+	}
+
+	makeRing := func(inst, src string, slot, itemID, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          inst,
+			ItemLevel:     ilvl,
+			Quality:       4,
+			InventoryType: wowthing.InvFinger,
+			ClassID:       4,
+			SubclassID:    0,
+			BonusIDs:      []int{heroBonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       974,
+				TrackName:     "Hero",
+				CurrentRank:   rank,
+				MaxRank:       6,
+				CurrentSeason: true,
+				TrackBonusIDs: heroBonuses,
+			},
+		}
+	}
+
+	// Case 1: Single Myth Feet (321->328 with 40 Myth crests) + 1 bag Hero ring (305->321 gold-only).
+	// For each ring loadout, only Feet 328 should survive; Feet 324 and Feet 321 are strictly dominated.
+	charSingle := wowthing.CharacterProfile{
+		Name:         "Revan",
+		ClassID:      2, // Paladin
+		ActiveSpecID: 66,
+		Gold:         50000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3446: {CurrencyID: 3446, Name: "Myth Mistcrest", Quantity: 40},
+		},
+		HighestItemLevel: map[int]int{
+			wowthing.RedundancyFeet:   321,
+			wowthing.RedundancyFinger: 321,
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotFeet:  makeMyth("eq-feet", wowthing.SlotFeet, wowthing.InvFeet, 271467),
+			wowthing.SlotRing1: makeRing("eq-r1", "equipped", wowthing.SlotRing1, 275527, 6, 321),
+			wowthing.SlotRing2: makeRing("eq-r2", "equipped", wowthing.SlotRing2, 272148, 6, 321),
+		},
+		BagItems: []wowthing.GearItem{
+			makeRing("bag-r3", "bag", 0, 275526, 1, 305),
+		},
+	}
+
+	genSingle := GenerateLegalLoadouts(charSingle, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 50,
+	})
+	if len(genSingle.Candidates) == 0 {
+		t.Fatalf("expected non-empty candidates for single-Myth character")
+	}
+	seenRingSets := make(map[string]int)
+	for _, c := range genSingle.Candidates {
+		feet := c.Slots[wowthing.SlotFeet]
+		if feet.TargetItemLvl != 328 {
+			t.Fatalf("expected strictly dominated lower-rank Feet (%d) to be pruned when Feet 328 is affordable; candidate=%s", feet.TargetItemLvl, c.ID)
+		}
+		rKey := c.Slots[wowthing.SlotRing1].BaseItem.InstanceID + "+" + c.Slots[wowthing.SlotRing2].BaseItem.InstanceID
+		seenRingSets[rKey]++
+		if seenRingSets[rKey] > 1 {
+			t.Fatalf("expected at most 1 non-dominated candidate for ring pair %s, got %d", rKey, seenRingSets[rKey])
+		}
+	}
+	if len(seenRingSets) < 2 {
+		t.Fatalf("expected both equipped ring pair and bag ring swap to survive, got %v", seenRingSets)
+	}
+
+	// Case 2: Two Myth slots (Feet 321 & Hands 321) competing for 40 Myth crests (2 upgrades total).
+	// All 3 Pareto-optimal splits (328/321, 324/324, 321/328) MUST survive, while dominated
+	// under-spent copies (324/321, 321/324, 321/321) MUST be pruned.
+	charSplit := wowthing.CharacterProfile{
+		Name:         "RevanSplit",
+		ClassID:      2,
+		ActiveSpecID: 66,
+		Gold:         50000,
+		Currencies: map[int]wowthing.CurrencyBalance{
+			3446: {CurrencyID: 3446, Name: "Myth Mistcrest", Quantity: 40},
+		},
+		HighestItemLevel: map[int]int{
+			wowthing.RedundancyFeet: 321,
+			wowthing.RedundancyHand: 321,
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotFeet:  makeMyth("eq-feet", wowthing.SlotFeet, wowthing.InvFeet, 271467),
+			wowthing.SlotHands: makeMyth("eq-hands", wowthing.SlotHands, wowthing.InvHands, 271468),
+		},
+	}
+
+	genSplit := GenerateLegalLoadouts(charSplit, rules, OptimizeOptions{
+		Mode:            upgrades.ModeAllCurrency,
+		MaxCombinations: 50,
+	})
+	gotPairs := make(map[string]bool)
+	for _, c := range genSplit.Candidates {
+		pair := fmt.Sprintf("%d/%d", c.Slots[wowthing.SlotFeet].TargetItemLvl, c.Slots[wowthing.SlotHands].TargetItemLvl)
+		gotPairs[pair] = true
+	}
+	for _, want := range []string{"328/321", "324/324", "321/328"} {
+		if !gotPairs[want] {
+			t.Fatalf("expected Pareto-optimal crest split %s to be preserved, got %v", want, gotPairs)
+		}
+	}
+	for _, forbidden := range []string{"324/321", "321/324", "321/321"} {
+		if gotPairs[forbidden] {
+			t.Fatalf("expected strictly dominated split %s to be pruned, got %v", forbidden, gotPairs)
+		}
+	}
+}
+
+func TestPruneRankDominatedCandidates_PreservesCatalystAndFodderSavings(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	baseItem := wowthing.GearItem{
+		InstanceID: "eq-head",
+		ItemID:     271500,
+		Name:       "Test Helm",
+		ItemLevel:  321,
+	}
+
+	// 1. Different Catalyst state on the exact same base item must NOT prune each other.
+	uncatHigh := CandidateLoadout{
+		ID: "c_1",
+		Slots: map[int]upgrades.UpgradedItem{
+			wowthing.SlotHead: {BaseItem: baseItem, TargetItemLvl: 328, Catalyzed: false},
+		},
+	}
+	catLow := CandidateLoadout{
+		ID: "c_2",
+		Slots: map[int]upgrades.UpgradedItem{
+			wowthing.SlotHead: {BaseItem: baseItem, TargetItemLvl: 324, Catalyzed: true, CatalyzedItemID: 249980},
+		},
+	}
+	keptCat := pruneRankDominatedCandidates([]CandidateLoadout{uncatHigh, catLow}, false, upgrades.TierAppearancePlan{}, rules)
+	if len(keptCat) != 2 {
+		t.Fatalf("expected different Catalyst states on same item not to prune each other, got %d", len(keptCat))
+	}
+
+	// 2. When preferFodderSavings is active, a higher-ilvl candidate with LOWER fodder crest
+	// savings must NOT prune a lower-ilvl candidate with HIGHER fodder crest savings.
+	highNoSavings := CandidateLoadout{
+		ID: "c_1",
+		Slots: map[int]upgrades.UpgradedItem{
+			wowthing.SlotHead: {BaseItem: baseItem, TargetItemLvl: 328},
+		},
+		Budget: upgrades.BudgetSummary{Affordable: true},
+	}
+	lowWithSavings := CandidateLoadout{
+		ID: "c_2",
+		Slots: map[int]upgrades.UpgradedItem{
+			wowthing.SlotHead: {BaseItem: baseItem, TargetItemLvl: 324},
+		},
+		Budget: upgrades.BudgetSummary{
+			Affordable:                  true,
+			FodderCrestsSaved:           20,
+			FodderCrestsSavedByCurrency: map[int]int{3445: 20},
+		},
+	}
+	keptSavings := pruneRankDominatedCandidates([]CandidateLoadout{highNoSavings, lowWithSavings}, true, upgrades.TierAppearancePlan{}, rules)
+	if len(keptSavings) != 2 {
+		t.Fatalf("expected preferFodderSavings to protect higher-savings lower-ilvl candidate, got %d", len(keptSavings))
+	}
+
+	// When preferFodderSavings is off, highNoSavings strictly dominates lowWithSavings.
+	keptDPS := pruneRankDominatedCandidates([]CandidateLoadout{highNoSavings, lowWithSavings}, false, upgrades.TierAppearancePlan{}, rules)
+	if len(keptDPS) != 1 || keptDPS[0].ID != "c_1" {
+		t.Fatalf("expected higher-ilvl candidate to prune lower-ilvl copy when preferFodderSavings is off, got %+v", keptDPS)
+	}
+}
+
+func TestStage0PairedSlotCalibration_PreservesStrongSecondTrinketAndRing(t *testing.T) {
+	rules := upgrades.DefaultMidnightSeason2Rules()
+	heroBonuses := []int{12837, 12838, 12839, 12840, 12841, 12842}
+
+	makeTrinket := func(inst, src string, slot, itemID, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          inst,
+			ItemLevel:     ilvl,
+			Quality:       4,
+			InventoryType: wowthing.InvTrinket,
+			ClassID:       4,
+			SubclassID:    0,
+		}
+	}
+	makeHeroRing := func(inst, src string, slot, itemID, rank, ilvl int) wowthing.GearItem {
+		return wowthing.GearItem{
+			InstanceID:    inst,
+			Source:        src,
+			Slot:          slot,
+			ItemID:        itemID,
+			Name:          inst,
+			ItemLevel:     ilvl,
+			Quality:       4,
+			InventoryType: wowthing.InvFinger,
+			ClassID:       4,
+			SubclassID:    0,
+			BonusIDs:      []int{heroBonuses[rank-1]},
+			Upgrade: &wowthing.UpgradeInfo{
+				TrackID:       974,
+				TrackName:     "Hero",
+				CurrentRank:   rank,
+				MaxRank:       6,
+				CurrentSeason: true,
+				TrackBonusIDs: heroBonuses,
+			},
+		}
+	}
+
+	// Reproduces Demanda's exact scenario:
+	//   trinket1 (weak, 292): Spirit-Rending Poison  (true value: 0)
+	//   trinket2 (strong, 295): Glorious Crusader's Keepsake (true value: +9,050)
+	//   bag trinkets: Shadow Shard Sliver (+8,389), Mk XII Gear Drive (+5,920), Ophidian Bone Whistle (+749)
+	// Also tests Rings where ring2 (305 -> 321 upgradeable) is much stronger than ring1 (295).
+	char := wowthing.CharacterProfile{
+		Name:         "Demanda",
+		ClassID:      12, // Demon Hunter
+		ActiveSpecID: 1480,
+		Gold:         50000,
+		HighestItemLevel: map[int]int{
+			wowthing.RedundancyFinger: 321,
+		},
+		EquippedItems: map[int]wowthing.GearItem{
+			wowthing.SlotTrinket1: makeTrinket("eq-poison", "equipped", wowthing.SlotTrinket1, 274497, 292),
+			wowthing.SlotTrinket2: makeTrinket("eq-keepsake", "equipped", wowthing.SlotTrinket2, 251792, 295),
+			wowthing.SlotRing1:    makeHeroRing("eq-weak-ring", "equipped", wowthing.SlotRing1, 272101, 1, 305),
+			wowthing.SlotRing2:    makeHeroRing("eq-strong-ring", "equipped", wowthing.SlotRing2, 272102, 2, 308),
+		},
+		BagItems: []wowthing.GearItem{
+			makeTrinket("bag-sliver", "bag", 0, 280376, 282),
+			makeTrinket("bag-geardrive", "bag", 0, 274891, 256),
+			makeTrinket("bag-whistle", "bag", 0, 274496, 282),
+			makeHeroRing("bag-ring-a", "bag", 0, 272103, 6, 321),
+			makeHeroRing("bag-ring-b", "bag", 0, 272104, 6, 321),
+		},
+	}
+
+	opts := OptimizeOptions{
+		Mode:            upgrades.ModeGoldOnly,
+		MaxCombinations: 50,
+	}
+	screenCands, candToVariant := BuildSingleSlotScreenCandidates(char, rules, opts)
+
+	sawTrinketCal := false
+	sawRingCal := false
+	for _, vk := range candToVariant {
+		slot, _, ok := parsePairedSlotCalibrationKey(vk)
+		if !ok {
+			continue
+		}
+		if slot == wowthing.SlotTrinket2 {
+			sawTrinketCal = true
+		}
+		if slot == wowthing.SlotRing2 {
+			sawRingCal = true
+		}
+	}
+	if !sawTrinketCal || !sawRingCal {
+		t.Fatalf("expected paired-slot calibration probes for both trinket2 and ring2 (trinket=%v, ring=%v)", sawTrinketCal, sawRingCal)
+	}
+
+	// Simulate an exact additive Stage 0 model:
+	//   baseline DPS = 180,000 + sum(item true values)
+	trinketVal := map[string]float64{
+		"eq-poison":     0,
+		"eq-keepsake":   9050,
+		"bag-sliver":    8389,
+		"bag-geardrive": 5920,
+		"bag-whistle":   749,
+	}
+	ringVal := func(u upgrades.UpgradedItem) float64 {
+		switch u.BaseItem.InstanceID {
+		case "eq-weak-ring":
+			return float64(u.TargetItemLvl-305) * 20 // 0 at 305, +320 at 321
+		case "eq-strong-ring":
+			return 4000 + float64(u.TargetItemLvl-308)*100 // +4000 at 308, +5300 at 321
+		case "bag-ring-a":
+			return 2500
+		case "bag-ring-b":
+			return 1500
+		default:
+			return 0
+		}
+	}
+	evalSlots := func(slots map[int]upgrades.UpgradedItem) float64 {
+		total := 180000.0
+		total += trinketVal[slots[wowthing.SlotTrinket1].BaseItem.InstanceID]
+		total += trinketVal[slots[wowthing.SlotTrinket2].BaseItem.InstanceID]
+		total += ringVal(slots[wowthing.SlotRing1])
+		total += ringVal(slots[wowthing.SlotRing2])
+		return total
+	}
+
+	baselineDPS := 180000.0 + trinketVal["eq-poison"] + trinketVal["eq-keepsake"] + 0 + 4000
+	candScores := make(map[string]float64, len(screenCands))
+	for _, sc := range screenCands {
+		candScores[sc.ID] = evalSlots(sc.Slots)
+	}
+
+	variantDPS := ResolveStage0VariantScores(char, candToVariant, candScores, baselineDPS)
+
+	// Verify Keepsake (trinket2) calibrated to +9050 instead of 0.0.
+	if got := variantDPS["eq-keepsake@0"]; got < 9049 || got > 9051 {
+		t.Fatalf("expected eq-keepsake@0 calibrated to +9050, got %.1f", got)
+	}
+	// Verify strong ring2 calibrated BOTH at baseline (308 -> +4000) AND at upgraded 6/6 (321 -> +5300).
+	if got := variantDPS["eq-strong-ring@2"]; got < 3999 || got > 4001 {
+		t.Fatalf("expected eq-strong-ring@2 calibrated to +4000, got %.1f", got)
+	}
+	if got := variantDPS["eq-strong-ring@6"]; got < 5299 || got > 5301 {
+		t.Fatalf("expected eq-strong-ring@6 calibrated to +5300, got %.1f", got)
+	}
+
+	// Beam search must rank (Shadow Shard Sliver + Glorious Crusader's Keepsake) AND
+	// (bag-ring-a + upgraded eq-strong-ring 321) as #1 — never dropping Keepsake for Gear Drive!
+	gen := GenerateLegalLoadoutsWithScores(char, rules, opts, variantDPS)
+	if len(gen.Candidates) == 0 {
+		t.Fatalf("expected non-empty candidates")
+	}
+	top := gen.Candidates[0]
+	t1 := top.Slots[wowthing.SlotTrinket1].BaseItem.InstanceID
+	t2 := top.Slots[wowthing.SlotTrinket2].BaseItem.InstanceID
+	hasSliverKeepsake := (t1 == "bag-sliver" && t2 == "eq-keepsake") || (t1 == "eq-keepsake" && t2 == "bag-sliver")
+	if !hasSliverKeepsake {
+		t.Fatalf("expected #1 trinket pair to be Shadow Shard Sliver + Glorious Crusader's Keepsake, got (%s, %s)", t1, t2)
+	}
+	r1 := top.Slots[wowthing.SlotRing1]
+	r2 := top.Slots[wowthing.SlotRing2]
+	hasBestRings := (r1.BaseItem.InstanceID == "bag-ring-a" && r2.BaseItem.InstanceID == "eq-strong-ring" && r2.TargetItemLvl == 321) ||
+		(r2.BaseItem.InstanceID == "bag-ring-a" && r1.BaseItem.InstanceID == "eq-strong-ring" && r1.TargetItemLvl == 321)
+	if !hasBestRings {
+		t.Fatalf("expected #1 ring pair to keep upgraded eq-strong-ring (321) + bag-ring-a, got (%s@%d, %s@%d)",
+			r1.BaseItem.InstanceID, r1.TargetItemLvl, r2.BaseItem.InstanceID, r2.TargetItemLvl)
+	}
+
+	// Verify duplicate unique-equipped bag copy of trinket2 (e.g. looting a higher-ilvl Keepsake 321
+	// while Keepsake 295 is equipped in trinket2) is legally screened in SlotTrinket2 (never dual-equipped
+	// with eq-keepsake!) and calibrated onto the unified scale so it beats Keepsake 295 cleanly.
+	charDup := char
+	charDup.BagItems = append(append([]wowthing.GearItem(nil), char.BagItems...),
+		makeTrinket("bag-keepsake-321", "bag", 0, 251792, 321),
+	)
+	dupScreen, dupMap := BuildSingleSlotScreenCandidates(charDup, rules, opts)
+	trinketVal["bag-keepsake-321"] = 11050
+	dupScores := make(map[string]float64, len(dupScreen))
+	for _, sc := range dupScreen {
+		t1ID := sc.Slots[wowthing.SlotTrinket1].BaseItem.ItemID
+		t2ID := sc.Slots[wowthing.SlotTrinket2].BaseItem.ItemID
+		if t1ID == t2ID && t1ID != 0 {
+			t.Fatalf("Stage 0 must never dual-equip duplicate unique trinket ItemID %d (cand=%s)", t1ID, sc.ID)
+		}
+		dupScores[sc.ID] = evalSlots(sc.Slots)
+	}
+	dupVariantDPS := ResolveStage0VariantScores(charDup, dupMap, dupScores, baselineDPS)
+	if got := dupVariantDPS["bag-keepsake-321@0"]; got < 11049 || got > 11051 {
+		t.Fatalf("expected bag-keepsake-321@0 calibrated to +11050, got %.1f", got)
+	}
+	genDup := GenerateLegalLoadoutsWithScores(charDup, rules, opts, dupVariantDPS)
+	if len(genDup.Candidates) == 0 {
+		t.Fatalf("expected non-empty candidates for duplicate unique trinket case")
+	}
+	dt1 := genDup.Candidates[0].Slots[wowthing.SlotTrinket1].BaseItem.InstanceID
+	dt2 := genDup.Candidates[0].Slots[wowthing.SlotTrinket2].BaseItem.InstanceID
+	if !((dt1 == "bag-sliver" && dt2 == "bag-keepsake-321") || (dt1 == "bag-keepsake-321" && dt2 == "bag-sliver")) {
+		t.Fatalf("expected #1 trinket pair to upgrade to bag-keepsake-321 + bag-sliver, got (%s, %s)", dt1, dt2)
+	}
+}
+
+
+
 
 
 

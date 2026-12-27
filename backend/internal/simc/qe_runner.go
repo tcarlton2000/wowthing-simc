@@ -163,12 +163,7 @@ func (r *Runner) runQEOptimization(
 				})
 			}
 			if screenResp, err := r.execQERunner(ctx, screenPayload); err == nil && screenResp.BaselineScore > 0 {
-				variantHPS = make(map[string]float64, len(candToVariant))
-				for cid, vk := range candToVariant {
-					if score, ok := screenResp.CandidateScores[cid]; ok && score > 0 {
-						variantHPS[vk] = score - screenResp.BaselineScore
-					}
-				}
+				variantHPS = ResolveStage0VariantScores(stage0Char, candToVariant, screenResp.CandidateScores, screenResp.BaselineScore)
 			}
 		}
 	}

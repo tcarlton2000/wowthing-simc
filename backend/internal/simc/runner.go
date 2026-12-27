@@ -163,34 +163,7 @@ func (r *Runner) RunOptimization(
 				}
 				opts.ExcludedInstanceIDs = clonedExcluded
 			}
-			variantDPS = make(map[string]float64, len(candToVariant)+len(stage0Char.EquippedItems)+1)
-			baselineWeapons := make(map[int]upgrades.UpgradedItem, 2)
-			for slot, it := range stage0Char.EquippedItems {
-				rank := 0
-				if it.Upgrade != nil {
-					rank = it.Upgrade.CurrentRank
-				}
-				u := upgrades.UpgradedItem{
-					BaseItem:       it,
-					TargetRank:     rank,
-					TargetItemLvl:  it.ItemLevel,
-					TargetBonusIDs: append([]int(nil), it.BonusIDs...),
-				}
-				// Store DPS deltas relative to stage0Char baseline so every baseline item/weapon combo scores 0.0
-				// and 1H+1H vs 2H weapon combos are compared on an identical scale.
-				variantDPS[VariantKey(u)] = 0
-				if slot == wowthing.SlotMainHand || slot == wowthing.SlotOffHand {
-					baselineWeapons[slot] = u
-				}
-			}
-			if len(baselineWeapons) > 0 {
-				variantDPS[WeaponComboKey(baselineWeapons)] = 0
-			}
-			for candID, vk := range candToVariant {
-				if dps, ok := screenRes.ProfilesetDPS[candID]; ok {
-					variantDPS[vk] = dps - screenRes.BaselineDPS
-				}
-			}
+			variantDPS = ResolveStage0VariantScores(stage0Char, candToVariant, screenRes.ProfilesetDPS, screenRes.BaselineDPS)
 		}
 	}
 

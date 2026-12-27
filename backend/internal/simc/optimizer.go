@@ -348,17 +348,28 @@ func BuildSingleSlotScreenCandidates(
 	// For bag rings and trinkets, screen against whichever currently equipped slot has the lower ilvl
 	// so every bag ring/trinket is scored on a consistent baseline.
 	bagRingSlot := wowthing.SlotRing1
+	otherRingSlot := wowthing.SlotRing2
 	if eq1, ok1 := char.EquippedItems[wowthing.SlotRing1]; ok1 {
 		if eq2, ok2 := char.EquippedItems[wowthing.SlotRing2]; ok2 && eq2.ItemLevel < eq1.ItemLevel {
 			bagRingSlot = wowthing.SlotRing2
+			otherRingSlot = wowthing.SlotRing1
 		}
 	}
 	bagTrinketSlot := wowthing.SlotTrinket1
+	otherTrinketSlot := wowthing.SlotTrinket2
 	if eq1, ok1 := char.EquippedItems[wowthing.SlotTrinket1]; ok1 {
 		if eq2, ok2 := char.EquippedItems[wowthing.SlotTrinket2]; ok2 && eq2.ItemLevel < eq1.ItemLevel {
 			bagTrinketSlot = wowthing.SlotTrinket2
+			otherTrinketSlot = wowthing.SlotTrinket1
 		}
 	}
+
+	type pairedProbe struct {
+		item upgrades.UpgradedItem
+		vk   string
+	}
+	ringProbesByInst := make(map[string]pairedProbe)
+	trinketProbesByInst := make(map[string]pairedProbe)
 
 	for _, it := range allItems {
 		itemMode := effectiveItemUpgradeMode(it, opts.Mode, rules, tierAppPlan)
@@ -369,11 +380,21 @@ func BuildSingleSlotScreenCandidates(
 			continue
 		}
 		targetSlot := defaultSlotForItem(it)
+		screenedInOtherSlot := 0
 		if it.Source != "equipped" {
 			if it.InventoryType == wowthing.InvFinger {
 				targetSlot = bagRingSlot
+				if eqOther, ok := char.EquippedItems[otherRingSlot]; ok && eqOther.ItemID == it.ItemID &&
+					isRingUniqueEquipped(it, char.EquippedItems[bagRingSlot], eqOther) {
+					targetSlot = otherRingSlot
+					screenedInOtherSlot = otherRingSlot
+				}
 			} else if it.InventoryType == wowthing.InvTrinket {
 				targetSlot = bagTrinketSlot
+				if eqOther, ok := char.EquippedItems[otherTrinketSlot]; ok && eqOther.ItemID == it.ItemID {
+					targetSlot = otherTrinketSlot
+					screenedInOtherSlot = otherTrinketSlot
+				}
 			}
 		}
 		if targetSlot == 0 {
@@ -419,9 +440,91 @@ func BuildSingleSlotScreenCandidates(
 				Slots:  snap,
 				Budget: b,
 			})
-			candToVariant[id] = vk
+			if screenedInOtherSlot > 0 {
+				candToVariant[id] = pairedSlotOtherVariantKey(screenedInOtherSlot, vk)
+			} else {
+				candToVariant[id] = vk
+			}
+
+			// Record screened bag rings and trinkets as candidate probes for calibrating the
+			// second equipped slot's true DPS/HPS relative to the first equipped slot.
+			if it.Source != "equipped" && it.InstanceID != "" && screenedInOtherSlot == 0 {
+				if it.InventoryType == wowthing.InvFinger {
+					if prev, exists := ringProbesByInst[it.InstanceID]; !exists || u.TargetItemLvl > prev.item.TargetItemLvl {
+						ringProbesByInst[it.InstanceID] = pairedProbe{item: u, vk: vk}
+					}
+				} else if it.InventoryType == wowthing.InvTrinket {
+					if prev, exists := trinketProbesByInst[it.InstanceID]; !exists || u.TargetItemLvl > prev.item.TargetItemLvl {
+						trinketProbesByInst[it.InstanceID] = pairedProbe{item: u, vk: vk}
+					}
+				}
+			}
 		}
 	}
+
+	// Paired-slot calibration probes: bag rings/trinkets were all screened by replacing bagSlot
+	// (e.g., a weak trinket1), which leaves the opposite equipped slot (otherSlot, e.g., a strong
+	// trinket2) unmeasured at 0.0 and would otherwise double-count replacing bagSlot when pairing
+	// two bag items. Testing up to 2 bag probes in otherSlot as well lets ResolveStage0VariantScores
+	// compute the exact offset V(otherSlot) - V(bagSlot) = delta(probe in bagSlot) - delta(probe in otherSlot).
+	addPairedCalibrationProbes := func(bagSlot, otherSlot int, probesByInst map[string]pairedProbe, isTrinket bool) {
+		eqBag, hasBag := char.EquippedItems[bagSlot]
+		eqOther, hasOther := char.EquippedItems[otherSlot]
+		if !hasBag || !hasOther || eqBag.ItemID <= 0 || eqOther.ItemID <= 0 || len(probesByInst) == 0 {
+			return
+		}
+		probes := make([]pairedProbe, 0, len(probesByInst))
+		for _, p := range probesByInst {
+			probes = append(probes, p)
+		}
+		sort.SliceStable(probes, func(i, j int) bool {
+			if probes[i].item.TargetItemLvl != probes[j].item.TargetItemLvl {
+				return probes[i].item.TargetItemLvl > probes[j].item.TargetItemLvl
+			}
+			return probes[i].vk < probes[j].vk
+		})
+		added := 0
+		for _, p := range probes {
+			if added >= 2 {
+				break
+			}
+			// Skip probes that cannot legally be equipped in both slots (e.g. duplicate unique item ID).
+			if p.item.BaseItem.InstanceID == eqBag.InstanceID || p.item.BaseItem.InstanceID == eqOther.InstanceID {
+				continue
+			}
+			if isTrinket {
+				if p.item.BaseItem.ItemID == eqBag.ItemID || p.item.BaseItem.ItemID == eqOther.ItemID {
+					continue
+				}
+			} else if isRingUniqueEquipped(p.item.BaseItem, eqBag, eqOther) {
+				if p.item.BaseItem.ItemID == eqBag.ItemID || p.item.BaseItem.ItemID == eqOther.ItemID {
+					continue
+				}
+			}
+			snap := make(map[int]upgrades.UpgradedItem, len(baseline))
+			for k, v := range baseline {
+				snap[k] = v
+			}
+			snap[otherSlot] = p.item
+			if !isLoadoutGloballyLegal(snap) {
+				continue
+			}
+			b := upgrades.CheckLoadoutBudgetForChar(char, snap, opts.Mode, rules, slotHW, 0)
+			if !b.Affordable {
+				continue
+			}
+			id := fmt.Sprintf("s_%d", len(screenCands)+1)
+			screenCands = append(screenCands, CandidateLoadout{
+				ID:     id,
+				Slots:  snap,
+				Budget: b,
+			})
+			candToVariant[id] = pairedSlotCalibrationKey(otherSlot, p.vk)
+			added++
+		}
+	}
+	addPairedCalibrationProbes(bagRingSlot, otherRingSlot, ringProbesByInst, false)
+	addPairedCalibrationProbes(bagTrinketSlot, otherTrinketSlot, trinketProbesByInst, true)
 
 	// Screen complete legal weapon setups (2H, MH+OH, DW 1H+1H) together so 2H weapons and 1H+1H / MH+OH
 	// pairs are compared accurately on true DPS delta with zero double-counting.
@@ -666,6 +769,7 @@ func GenerateLegalLoadoutsWithScores(
 	eqR2 := char.EquippedItems[wowthing.SlotRing2]
 	pinR1 := opts.PinnedBySlot[wowthing.SlotRing1]
 	pinR2 := opts.PinnedBySlot[wowthing.SlotRing2]
+	baseRingPairDPS := baselinePairedSlotDPS(char, wowthing.SlotRing1, wowthing.SlotRing2, variantDPS)
 	ringPool := pruneRingVariantsWithGold(variantsByInvType[wowthing.InvFinger], eqR1, eqR2, preserveZeroGold)
 	ringPool = applyPairPoolCap(ringPool, eqR1, eqR2, pinR1, pinR2, opts.Mode, 4, variantDPS)
 	if ringPairs := filterAffordableCombos(filterPinnedPairs(
@@ -674,7 +778,7 @@ func GenerateLegalLoadoutsWithScores(
 	)); len(ringPairs) > 0 {
 		choices := make([]slotChoice, 0, len(ringPairs))
 		for _, p := range ringPairs {
-			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS)})
+			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS) - baseRingPairDPS})
 		}
 		groups = append(groups, choices)
 	}
@@ -684,6 +788,7 @@ func GenerateLegalLoadoutsWithScores(
 	eqT2 := char.EquippedItems[wowthing.SlotTrinket2]
 	pinT1 := opts.PinnedBySlot[wowthing.SlotTrinket1]
 	pinT2 := opts.PinnedBySlot[wowthing.SlotTrinket2]
+	baseTrinketPairDPS := baselinePairedSlotDPS(char, wowthing.SlotTrinket1, wowthing.SlotTrinket2, variantDPS)
 	trinketPool := pruneDominatedVariantsWithGold(variantsByInvType[wowthing.InvTrinket], true, preserveZeroGold)
 	trinketPool = applyPairPoolCap(trinketPool, eqT1, eqT2, pinT1, pinT2, opts.Mode, 4, variantDPS)
 	if trinketPairs := filterAffordableCombos(filterPinnedPairs(
@@ -692,7 +797,7 @@ func GenerateLegalLoadoutsWithScores(
 	)); len(trinketPairs) > 0 {
 		choices := make([]slotChoice, 0, len(trinketPairs))
 		for _, p := range trinketPairs {
-			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS)})
+			choices = append(choices, slotChoice{assignments: p, scoreIlvl: sumIlvl(p), scoreDPS: sumVariantDPS(p, variantDPS) - baseTrinketPairDPS})
 		}
 		groups = append(groups, choices)
 	}
@@ -758,6 +863,8 @@ func GenerateLegalLoadoutsWithScores(
 			limit := 3
 			if maxCatalyst > 0 && hasCatalyzedChoice(groups[gi]) {
 				limit = 4
+			} else if groupIsTrinketSlot(groups[gi]) {
+				limit = 6
 			}
 			if len(groups[gi]) > limit {
 				var preserveSatisfy func(slotChoice) bool
@@ -1142,30 +1249,24 @@ func GenerateLegalLoadoutsWithScores(
 	orderedBeam := orderFinalCandidates(filteredBeam, maxCombos, stratifyTier, preferFodderSavings)
 
 	// Deduplicate identical-gear loadouts (same equipped items, ilvls, and Catalyst states) that
-	// differ only in which subset of slots used lower-track bag fodder bootstrapping. Keeping the
-	// best affordable crest path per distinct gear set prevents 2^N bootstrap permutations from
-	// crowding out genuinely different gear/tier combinations inside maxCombos.
+	// differ only in which subset of slots used lower-track bag fodder bootstrapping, then prune
+	// strictly rank-dominated copies (same exact 16 items & Catalyst states with <= ilvl in every
+	// slot and < ilvl in at least one slot) BEFORE applying maxCombos so lower-rank duplicates
+	// never waste simulation slots or crowd out genuinely different gear/crest combinations.
 	trackCurrenciesDesc := trackCurrenciesByTierDesc(rules)
-	candidates := make([]CandidateLoadout, 0, minInt(maxCombos, len(orderedBeam)))
-	candIdxByGear := make(map[string]int, minInt(maxCombos, len(orderedBeam)))
+	allCandidates := make([]CandidateLoadout, 0, minInt(len(orderedBeam), maxCombos*2))
+	allIdxByGear := make(map[string]int, minInt(len(orderedBeam), maxCombos*2))
 	for _, p := range orderedBeam {
 		slotMap := materializePartialSlots(p.slots)
 		if !isLoadoutGloballyLegal(slotMap) {
 			continue
 		}
 		gearKey := loadoutGearSignature(slotMap)
-		if existingIdx, seen := candIdxByGear[gearKey]; seen {
+		if existingIdx, seen := allIdxByGear[gearKey]; seen {
 			budget := upgrades.CheckLoadoutBudgetForChar(char, slotMap, opts.Mode, rules, slotHW, maxCatalyst)
-			if budget.Affordable && isBetterLoadoutForGear(slotMap, budget, candidates[existingIdx].Slots, candidates[existingIdx].Budget, trackCurrenciesDesc, tierAppPlan, rules) {
-				candidates[existingIdx].Slots = slotMap
-				candidates[existingIdx].Budget = budget
-			}
-			continue
-		}
-		if len(candidates) >= maxCombos {
-			pruned = true
-			if pruneReason == "" {
-				pruneReason = fmt.Sprintf("Selected top %d combinations via beam search (raw search space %d).", maxCombos, rawSpace)
+			if budget.Affordable && isBetterLoadoutForGear(slotMap, budget, allCandidates[existingIdx].Slots, allCandidates[existingIdx].Budget, trackCurrenciesDesc, tierAppPlan, rules) {
+				allCandidates[existingIdx].Slots = slotMap
+				allCandidates[existingIdx].Budget = budget
 			}
 			continue
 		}
@@ -1173,12 +1274,27 @@ func GenerateLegalLoadoutsWithScores(
 		if !budget.Affordable {
 			continue
 		}
-		candIdxByGear[gearKey] = len(candidates)
-		candidates = append(candidates, CandidateLoadout{
-			ID:     fmt.Sprintf("c_%d", len(candidates)+1),
+		allIdxByGear[gearKey] = len(allCandidates)
+		allCandidates = append(allCandidates, CandidateLoadout{
 			Slots:  slotMap,
 			Budget: budget,
 		})
+	}
+
+	allCandidates = pruneRankDominatedCandidates(allCandidates, preferFodderSavings, tierAppPlan, rules)
+	if len(allCandidates) > maxCombos {
+		pruned = true
+		if pruneReason == "" {
+			pruneReason = fmt.Sprintf("Selected top %d combinations via beam search (raw search space %d).", maxCombos, rawSpace)
+		}
+		allCandidates = allCandidates[:maxCombos]
+	}
+
+	candidates := allCandidates
+	candIdxByGear := make(map[string]int, len(candidates))
+	for i := range candidates {
+		candidates[i].ID = fmt.Sprintf("c_%d", i+1)
+		candIdxByGear[loadoutGearSignature(candidates[i].Slots)] = i
 	}
 
 	// Weapon-scaling diversity safeguard: Stage 0 evaluates weapons on un-upgraded baseline gear,
@@ -1259,23 +1375,33 @@ func GenerateLegalLoadoutsWithScores(
 				if !budget.Affordable {
 					continue
 				}
+				altCand := CandidateLoadout{
+					Slots:  altSlots,
+					Budget: budget,
+				}
+				if isCandidateRankDominated(altCand, candidates, preferFodderSavings, tierAppPlan, rules) {
+					continue
+				}
 				if len(candidates) < maxCombos {
 					candIdxByGear[gearKey] = len(candidates)
-					candidates = append(candidates, CandidateLoadout{
-						ID:     fmt.Sprintf("c_%d", len(candidates)+1),
-						Slots:  altSlots,
-						Budget: budget,
-					})
+					altCand.ID = fmt.Sprintf("c_%d", len(candidates)+1)
+					candidates = append(candidates, altCand)
 					injected++
 				} else if replaceIdx >= minProtectedIdx {
 					oldKey := loadoutGearSignature(candidates[replaceIdx].Slots)
 					delete(candIdxByGear, oldKey)
-					candidates[replaceIdx].Slots = altSlots
-					candidates[replaceIdx].Budget = budget
+					altCand.ID = candidates[replaceIdx].ID
+					candidates[replaceIdx] = altCand
 					candIdxByGear[gearKey] = replaceIdx
 					replaceIdx--
 					injected++
 				}
+			}
+		}
+		if injected > 0 {
+			candidates = pruneRankDominatedCandidates(candidates, preferFodderSavings, tierAppPlan, rules)
+			for i := range candidates {
+				candidates[i].ID = fmt.Sprintf("c_%d", i+1)
 			}
 		}
 	}
@@ -1393,6 +1519,171 @@ func loadoutGearSignature(slotMap map[int]upgrades.UpgradedItem) string {
 		}
 	}
 	return b.String()
+}
+
+// loadoutBaseGearSignature identifies the exact equipped physical items and Catalyst states
+// across all slots while ignoring upgrade ranks/ilvls. Two candidates with the same base gear
+// signature wear the exact same 16 items and differ only in upgrade ranks or bag bootstrap steps.
+func loadoutBaseGearSignature(slotMap map[int]upgrades.UpgradedItem) string {
+	var b strings.Builder
+	for _, s := range equippedSlotOrder {
+		u, ok := slotMap[s]
+		if !ok {
+			b.WriteString("|-")
+			continue
+		}
+		b.WriteByte('|')
+		b.WriteString(u.BaseItem.InstanceID)
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(u.BaseItem.ItemID))
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(u.EffectiveItemID()))
+		if u.Catalyzed {
+			b.WriteString("#cat")
+		}
+		if u.BaseItem.InstanceID == "" {
+			b.WriteString(":x")
+			b.WriteString(strconv.Itoa(u.BaseItem.Context))
+			writeIntSliceSig(&b, ":e", u.BaseItem.EnchantmentIDs)
+			writeIntSliceSig(&b, ":g", u.BaseItem.GemIDs)
+			writeIntSliceSig(&b, ":c", u.BaseItem.CraftedStats)
+			writeIntSliceSig(&b, ":b", u.BaseItem.BonusIDs)
+		}
+	}
+	return b.String()
+}
+
+func writeIntSliceSig(b *strings.Builder, prefix string, vals []int) {
+	if len(vals) == 0 {
+		return
+	}
+	b.WriteString(prefix)
+	for i, v := range vals {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(v))
+	}
+}
+
+// strictlyRankDominates reports whether candidate a strictly dominates candidate b on the
+// EXACT same equipped base items and Catalyst states: a has >= TargetItemLvl on every slot
+// and > TargetItemLvl on at least one slot, without regressing Catalyst cost, active tier
+// appearance progress, or active bag-fodder crest savings.
+func strictlyRankDominates(
+	a, b CandidateLoadout,
+	preferFodderSavings bool,
+	tierAppPlan upgrades.TierAppearancePlan,
+	rules upgrades.SeasonRules,
+) bool {
+	strictlyHigher := false
+	for _, s := range equippedSlotOrder {
+		uA, okA := a.Slots[s]
+		uB, okB := b.Slots[s]
+		if okA != okB {
+			return false
+		}
+		if !okA {
+			continue
+		}
+		if uA.TargetItemLvl < uB.TargetItemLvl {
+			return false
+		}
+		if uA.TargetItemLvl > uB.TargetItemLvl {
+			strictlyHigher = true
+		}
+	}
+	if !strictlyHigher {
+		return false
+	}
+	if preferFodderSavings && upgrades.CompareFodderCrestSavings(a.Budget, b.Budget, rules) < 0 {
+		return false
+	}
+	if tierAppPlan.Active {
+		aUnsat := loadoutTierAppUnsatisfied(a.Slots, tierAppPlan, rules)
+		bUnsat := loadoutTierAppUnsatisfied(b.Slots, tierAppPlan, rules)
+		if aUnsat > bUnsat {
+			return false
+		}
+		if aUnsat == bUnsat {
+			if loadoutNaturalAppearanceCount(a.Slots, tierAppPlan, rules) < loadoutNaturalAppearanceCount(b.Slots, tierAppPlan, rules) {
+				return false
+			}
+			if a.Budget.CatalystChargesSpent > b.Budget.CatalystChargesSpent {
+				return false
+			}
+		}
+	} else if a.Budget.CatalystChargesSpent > b.Budget.CatalystChargesSpent {
+		return false
+	}
+	return true
+}
+
+func isCandidateRankDominated(
+	cand CandidateLoadout,
+	existing []CandidateLoadout,
+	preferFodderSavings bool,
+	tierAppPlan upgrades.TierAppearancePlan,
+	rules upgrades.SeasonRules,
+) bool {
+	baseKey := loadoutBaseGearSignature(cand.Slots)
+	for _, other := range existing {
+		if loadoutBaseGearSignature(other.Slots) != baseKey {
+			continue
+		}
+		if strictlyRankDominates(other, cand, preferFodderSavings, tierAppPlan, rules) {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneRankDominatedCandidates removes any final candidate that is strictly rank-dominated by
+// another affordable candidate wearing the exact same base items and Catalyst states, preserving
+// the original relative order of all non-dominated (Pareto-optimal) candidates.
+func pruneRankDominatedCandidates(
+	candidates []CandidateLoadout,
+	preferFodderSavings bool,
+	tierAppPlan upgrades.TierAppearancePlan,
+	rules upgrades.SeasonRules,
+) []CandidateLoadout {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+	buckets := make(map[string][]int, len(candidates))
+	for i := range candidates {
+		k := loadoutBaseGearSignature(candidates[i].Slots)
+		buckets[k] = append(buckets[k], i)
+	}
+	dominated := make([]bool, len(candidates))
+	prunedAny := false
+	for _, idxs := range buckets {
+		if len(idxs) <= 1 {
+			continue
+		}
+		for _, i := range idxs {
+			for _, j := range idxs {
+				if i == j {
+					continue
+				}
+				if strictlyRankDominates(candidates[j], candidates[i], preferFodderSavings, tierAppPlan, rules) {
+					dominated[i] = true
+					prunedAny = true
+					break
+				}
+			}
+		}
+	}
+	if !prunedAny {
+		return candidates
+	}
+	out := make([]CandidateLoadout, 0, len(candidates))
+	for i, c := range candidates {
+		if !dominated[i] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func trackCurrenciesByTierDesc(rules upgrades.SeasonRules) []int {
@@ -1759,6 +2050,171 @@ func groupIsTierSlot(group []slotChoice) bool {
 		}
 	}
 	return false
+}
+
+func groupIsTrinketSlot(group []slotChoice) bool {
+	if len(group) == 0 {
+		return false
+	}
+	for slot := range group[0].assignments {
+		if slot == wowthing.SlotTrinket1 || slot == wowthing.SlotTrinket2 {
+			return true
+		}
+	}
+	return false
+}
+
+func pairedSlotCalibrationKey(otherSlot int, probeVK string) string {
+	return fmt.Sprintf("cal:%d:%s", otherSlot, probeVK)
+}
+
+func parsePairedSlotCalibrationKey(vk string) (int, string, bool) {
+	return parseTaggedSlotKey(vk, "cal:")
+}
+
+func pairedSlotOtherVariantKey(otherSlot int, vk string) string {
+	return fmt.Sprintf("other:%d:%s", otherSlot, vk)
+}
+
+func parsePairedSlotOtherVariantKey(vk string) (int, string, bool) {
+	return parseTaggedSlotKey(vk, "other:")
+}
+
+func parseTaggedSlotKey(vk, prefix string) (int, string, bool) {
+	if !strings.HasPrefix(vk, prefix) {
+		return 0, "", false
+	}
+	rest := vk[len(prefix):]
+	sep := strings.IndexByte(rest, ':')
+	if sep <= 0 || sep+1 >= len(rest) {
+		return 0, "", false
+	}
+	slot, err := strconv.Atoi(rest[:sep])
+	if err != nil {
+		return 0, "", false
+	}
+	return slot, rest[sep+1:], true
+}
+
+// ResolveStage0VariantScores converts raw Stage 0 screening scores into per-variant deltas relative
+// to stage0Char's baseline, and calibrates paired equipped slots (Ring1/Ring2, Trinket1/Trinket2)
+// using the cross-slot probes emitted by BuildSingleSlotScreenCandidates so the second equipped
+// item and its upgrades sit on the exact same DPS/HPS scale as all bag candidates.
+func ResolveStage0VariantScores(
+	stage0Char wowthing.CharacterProfile,
+	candToVariant map[string]string,
+	candScores map[string]float64,
+	baselineScore float64,
+) map[string]float64 {
+	variantScores := make(map[string]float64, len(candToVariant)+len(stage0Char.EquippedItems)+1)
+	baselineWeapons := make(map[int]upgrades.UpgradedItem, 2)
+	for slot, it := range stage0Char.EquippedItems {
+		rank := 0
+		if it.Upgrade != nil {
+			rank = it.Upgrade.CurrentRank
+		}
+		u := upgrades.UpgradedItem{
+			BaseItem:       it,
+			TargetRank:     rank,
+			TargetItemLvl:  it.ItemLevel,
+			TargetBonusIDs: append([]int(nil), it.BonusIDs...),
+		}
+		variantScores[VariantKey(u)] = 0
+		if slot == wowthing.SlotMainHand || slot == wowthing.SlotOffHand {
+			baselineWeapons[slot] = u
+		}
+	}
+	if len(baselineWeapons) > 0 {
+		variantScores[WeaponComboKey(baselineWeapons)] = 0
+	}
+
+	// First pass: record all regular single-slot, other-slot unique duplicate, and weapon-combo deltas.
+	otherSlotExtraKeys := make(map[int][]string, 2)
+	for candID, vk := range candToVariant {
+		if strings.HasPrefix(vk, "cal:") {
+			continue
+		}
+		score, ok := candScores[candID]
+		if !ok || score <= 0 {
+			continue
+		}
+		if otherSlot, realVK, isOther := parsePairedSlotOtherVariantKey(vk); isOther {
+			variantScores[realVK] = score - baselineScore
+			otherSlotExtraKeys[otherSlot] = append(otherSlotExtraKeys[otherSlot], realVK)
+			continue
+		}
+		variantScores[vk] = score - baselineScore
+	}
+
+	// Second pass: calibrate paired slots (Ring1/Ring2 and Trinket1/Trinket2).
+	// Each probe P was screened in bagSlot (deltaBag = V(P) - V(bagSlot)) and in otherSlot
+	// (deltaOther = V(P) - V(otherSlot)), so V(otherSlot) - V(bagSlot) = deltaBag - deltaOther.
+	offsetSums := make(map[int]float64, 2)
+	offsetCounts := make(map[int]int, 2)
+	for candID, vk := range candToVariant {
+		otherSlot, probeVK, isCal := parsePairedSlotCalibrationKey(vk)
+		if !isCal {
+			continue
+		}
+		deltaBag, okBag := variantScores[probeVK]
+		otherScore, okOther := candScores[candID]
+		if !okBag || !okOther || otherScore <= 0 {
+			continue
+		}
+		deltaOther := otherScore - baselineScore
+		offsetSums[otherSlot] += deltaBag - deltaOther
+		offsetCounts[otherSlot]++
+	}
+
+	for otherSlot, count := range offsetCounts {
+		if count == 0 {
+			continue
+		}
+		eqOther, ok := stage0Char.EquippedItems[otherSlot]
+		if !ok || eqOther.InstanceID == "" {
+			continue
+		}
+		offset := offsetSums[otherSlot] / float64(count)
+		prefix := eqOther.InstanceID + "@"
+		shifted := make(map[string]bool)
+		for vk := range variantScores {
+			if strings.HasPrefix(vk, prefix) {
+				variantScores[vk] += offset
+				shifted[vk] = true
+			}
+		}
+		for _, vk := range otherSlotExtraKeys[otherSlot] {
+			if !shifted[vk] {
+				variantScores[vk] += offset
+				shifted[vk] = true
+			}
+		}
+	}
+
+	return variantScores
+}
+
+func baselinePairedSlotDPS(char wowthing.CharacterProfile, slot1, slot2 int, variantDPS map[string]float64) float64 {
+	if len(variantDPS) == 0 {
+		return 0
+	}
+	total := 0.0
+	for _, slot := range []int{slot1, slot2} {
+		it, ok := char.EquippedItems[slot]
+		if !ok || it.ItemID <= 0 {
+			continue
+		}
+		rank := 0
+		if it.Upgrade != nil {
+			rank = it.Upgrade.CurrentRank
+		}
+		total += lookupVariantDPS(upgrades.UpgradedItem{
+			BaseItem:      it,
+			TargetRank:    rank,
+			TargetItemLvl: it.ItemLevel,
+		}, variantDPS)
+	}
+	return total
 }
 
 func groupIsUnsatisfiedTierAppSlot(group []slotChoice, plan upgrades.TierAppearancePlan) bool {
@@ -2500,7 +2956,7 @@ func applyPairPoolCap(
 	}
 
 	sort.SliceStable(pool, func(i, j int) bool {
-		di, dj := variantDPS[VariantKey(pool[i])], variantDPS[VariantKey(pool[j])]
+		di, dj := lookupVariantDPS(pool[i], variantDPS), lookupVariantDPS(pool[j], variantDPS)
 		if di != dj {
 			return di > dj
 		}
@@ -3340,7 +3796,7 @@ func sumVariantDPS(m map[int]upgrades.UpgradedItem, variantDPS map[string]float6
 	}
 	total := 0.0
 	for _, u := range m {
-		total += variantDPS[VariantKey(u)]
+		total += lookupVariantDPS(u, variantDPS)
 	}
 	return total
 }
